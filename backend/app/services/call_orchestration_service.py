@@ -15,6 +15,8 @@ from app.services.livekit_service import livekit_service
 
 logger = logging.getLogger(__name__)
 
+INVITATION_TIMEOUT_SECONDS = 35
+
 
 class CallOrchestrationService:
 
@@ -208,9 +210,21 @@ class CallOrchestrationService:
             if (
                     datetime.utcnow()
                     > session.invitation_started_at
-                    + timedelta(seconds=35)
+                    + timedelta(seconds=INVITATION_TIMEOUT_SECONDS)
             ):
                 session.status = "EXPIRED"
+                session.failure_reason = (
+                    "No responders accepted the call in time."
+                )
+
+                db.query(CallParticipant).filter(
+                    CallParticipant.session_id == session_id,
+                    CallParticipant.status == "RINGING"
+                ).update(
+                    {"status": "MISSED"},
+                    synchronize_session=False
+                )
+
                 db.commit()
 
                 raise ValueError(
@@ -384,6 +398,9 @@ class CallOrchestrationService:
         participant.status = "REJECTED"
         participant.rejection_reason = reason
 
+        # Persist pending rejection within the current transaction.
+        db.flush()
+
         notify_victim = False
         victim_fcm_token = None
         victim_name = "Someone"
@@ -394,15 +411,16 @@ class CallOrchestrationService:
                 and session.status == "RINGING"
         ):
 
-            remaining_ringing = (
-                db.query(CallParticipant)
-                .filter(
-                    CallParticipant.session_id == session_id,
-                    CallParticipant.participant_role == "responder",
-                    CallParticipant.status == "RINGING"
-                )
-                .count()
-            )
+            remaining_ringing = len(
+    db.query(CallParticipant.id)
+    .filter(
+        CallParticipant.session_id == session_id,
+        CallParticipant.participant_role == "responder",
+        CallParticipant.status == "RINGING"
+    )
+    .with_for_update()
+    .all()
+)
 
             # All responders have rejected or are no longer ringing.
             if remaining_ringing == 0:
@@ -468,24 +486,59 @@ class CallOrchestrationService:
         Cancels an active or pending call session.
         """
 
-        session = (
-            db.query(EmergencyCallSession)
+        session_ref = (
+            db.query(EmergencyCallSession.id)
             .filter(
                 EmergencyCallSession.accident_id == accident_id
             )
             .first()
         )
 
+        if session_ref is None:
+            return
+
+        session = (
+            db.query(EmergencyCallSession)
+            .filter(
+                EmergencyCallSession.id == session_ref[0]
+            )
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
+
         if not session or session.status in [
             "ENDED",
             "CANCELLED",
-            "FAILED"
+            "FAILED",
+            "EXPIRED"
         ]:
             return
 
         session.status = "CANCELLED"
         session.cancellation_reason = reason
         session.ended_at = datetime.utcnow()
+
+        db.query(CallParticipant).filter(
+            CallParticipant.session_id == session.id,
+            CallParticipant.status == "RINGING"
+        ).update(
+            {"status": "MISSED"},
+            synchronize_session=False
+        )
+
+        db.query(CallParticipant).filter(
+            CallParticipant.session_id == session.id,
+            CallParticipant.status.in_(
+                ["ACCEPTED", "CONNECTED", "PENDING"]
+            )
+        ).update(
+            {
+                "status": "DISCONNECTED",
+                "left_at": session.ended_at
+            },
+            synchronize_session=False
+        )
 
         db.commit()
 
@@ -529,7 +582,7 @@ class CallOrchestrationService:
         now = datetime.utcnow()
 
         # 1. Cleanup RINGING sessions that timed out.
-        ringing_limit = now - timedelta(seconds=60)
+        ringing_limit = now - timedelta(seconds=INVITATION_TIMEOUT_SECONDS)
 
         expired_sessions = (
             db.query(EmergencyCallSession)
@@ -538,6 +591,8 @@ class CallOrchestrationService:
                 EmergencyCallSession.invitation_started_at
                 < ringing_limit
             )
+            .order_by(EmergencyCallSession.id)
+            .with_for_update()
             .all()
         )
 
@@ -572,6 +627,8 @@ class CallOrchestrationService:
                     )
                 )
             )
+            .order_by(EmergencyCallSession.id)
+            .with_for_update()
             .all()
         )
 
@@ -580,6 +637,27 @@ class CallOrchestrationService:
             session.ended_at = now
             session.failure_reason = (
                 "Session automatically ended due to duration limit."
+            )
+
+            db.query(CallParticipant).filter(
+                CallParticipant.session_id == session.id,
+                CallParticipant.status.in_(
+                    ["ACCEPTED", "CONNECTED", "PENDING"]
+                )
+            ).update(
+                {
+                    "status": "DISCONNECTED",
+                    "left_at": now
+                },
+                synchronize_session=False
+            )
+
+            db.query(CallParticipant).filter(
+                CallParticipant.session_id == session.id,
+                CallParticipant.status == "RINGING"
+            ).update(
+                {"status": "MISSED"},
+                synchronize_session=False
             )
 
         if expired_sessions or abandoned_sessions:
