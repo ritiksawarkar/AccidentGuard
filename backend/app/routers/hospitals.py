@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from datetime import datetime
 import math
@@ -14,6 +15,7 @@ from app.utils.security import hash_password, verify_password, create_access_tok
 from app.utils.response import success_response, error_response
 from app.utils.geo import calculate_distance
 from app.dependencies import get_current_hospital
+from app.routers import routing
 
 router = APIRouter(prefix="/api/hospitals", tags=["Hospital Operations"])
 
@@ -24,7 +26,9 @@ def format_alert_response(alert: HospitalEmergencyAlert, db: Session) -> dict:
 
     # Calculate damage severity text if not set
     impact = accident.impact_g
-    if impact >= 8.0:
+    if impact is None:
+        severity = "Impact measurement unavailable"
+    elif impact >= 8.0:
         severity = "Critical / High Rollover Risk"
     elif impact >= 5.0:
         severity = "Severe Collision"
@@ -34,12 +38,12 @@ def format_alert_response(alert: HospitalEmergencyAlert, db: Session) -> dict:
         severity = "Minor Impact"
 
     victim_data = {
-        "user_name": owner.full_name if owner else "Unknown Driver",
-        "user_phone": owner.phone_number if owner else "N/A",
-        "user_email": owner.email if owner else "N/A",
-        "vehicle_name": vehicle.name if vehicle else "Unknown Vehicle",
-        "vehicle_number": vehicle.vehicle_number if vehicle else "N/A",
-        "device_id": vehicle.device_id if vehicle else "N/A"
+        "user_name": owner.full_name if owner else None,
+        "user_phone": owner.phone_number if owner else None,
+        "user_email": owner.email if owner else None,
+        "vehicle_name": vehicle.name if vehicle else None,
+        "vehicle_number": vehicle.vehicle_number if vehicle else None,
+        "device_id": vehicle.device_id if vehicle else None
     }
 
     return {
@@ -47,13 +51,18 @@ def format_alert_response(alert: HospitalEmergencyAlert, db: Session) -> dict:
         "hospital_id": alert.hospital_id,
         "accident_id": alert.accident_id,
         "status": alert.status,
+        "route_profile": routing.roads.profile if routing.alert_can_route(alert.status, accident.status) else "inactive",
         "damage_severity": alert.damage_severity or severity,
         "latitude": accident.latitude,
         "longitude": accident.longitude,
         "impact_g": accident.impact_g,
         "date_str": accident.date_str,
         "time_str": accident.time_str,
-        "maps_url": f"https://www.google.com/maps/search/?api=1&query={accident.latitude},{accident.longitude}",
+        "maps_url": (
+            f"https://www.google.com/maps/search/?api=1&query={accident.latitude},{accident.longitude}"
+            if accident.latitude is not None and accident.longitude is not None
+            else None
+        ),
         "victim": victim_data,
         "ambulance_number": alert.ambulance_number,
         "driver_name": alert.driver_name,
@@ -76,6 +85,8 @@ def get_nearby_hospitals(
     hospitals = db.query(Hospital).filter(Hospital.is_active == True).all()
     results = []
     for h in hospitals:
+        if h.latitude is None or h.longitude is None:
+            continue
         dist = calculate_distance(lat, lon, h.latitude, h.longitude)
         if dist <= radius_km:
             h_data = HospitalResponse.model_validate(h).model_dump()
@@ -101,11 +112,11 @@ def register_hospital(hospital_in: HospitalRegister, db: Session = Depends(get_d
             phone_number=hospital_in.phone_number,
             password_hash=hash_password(hospital_in.password),
             address=hospital_in.address,
-            city=hospital_in.city or "Nagpur",
-            latitude=hospital_in.latitude or 21.1458,
-            longitude=hospital_in.longitude or 79.0882,
-            total_ambulances=hospital_in.total_ambulances or 5,
-            available_ambulances=hospital_in.total_ambulances or 5,
+            city=hospital_in.city,
+            latitude=hospital_in.latitude,
+            longitude=hospital_in.longitude,
+            total_ambulances=hospital_in.total_ambulances,
+            available_ambulances=hospital_in.available_ambulances,
             is_active=True
         )
         db.add(hospital)
@@ -171,10 +182,18 @@ def get_alert_detail(alert_id: int, current_hospital: Hospital = Depends(get_cur
     data = format_alert_response(alert, db)
     return success_response(data=data, message="Alert details retrieved")
 
+def lock_assignment(db, alert, hospital):
+    # Serialize competing responses and refresh objects loaded during authentication.
+    accident = db.query(Accident).filter_by(id=alert.accident_id).populate_existing().with_for_update().one()
+    db.refresh(alert, with_for_update=True)
+    db.refresh(hospital, with_for_update=True)
+    return accident
+
+
 @router.post("/alerts/{alert_id}/dispatch")
 def dispatch_ambulance(
     alert_id: int,
-    dispatch_in: Optional[AmbulanceDispatch] = None,
+    dispatch_in: AmbulanceDispatch,
     current_hospital: Hospital = Depends(get_current_hospital),
     db: Session = Depends(get_db)
 ):
@@ -185,34 +204,41 @@ def dispatch_ambulance(
     if not alert:
         return error_response("NOT_FOUND", "Emergency alert not found", status_code=404)
 
-    amb_num = (dispatch_in.ambulance_number if dispatch_in and dispatch_in.ambulance_number else None) or f"AMB-{(alert.id % 15) + 1:02d}"
-    driver = (dispatch_in.driver_name if dispatch_in and dispatch_in.driver_name else None) or "Emergency Response Team"
-    phone = (dispatch_in.driver_phone if dispatch_in and dispatch_in.driver_phone else None) or (current_hospital.phone_number or "108")
-    eta = (dispatch_in.eta_minutes if dispatch_in and dispatch_in.eta_minutes else None) or 8
-    notes_text = (dispatch_in.notes if dispatch_in and dispatch_in.notes else None) or "Direct emergency dispatch from hospital dashboard"
+    accident = lock_assignment(db, alert, current_hospital)
+    if alert.status != "PENDING" or accident.status not in ("pending", "emergency_sent"):
+        return error_response("INVALID_STATE", "Emergency is no longer pending", 409)
+    available = current_hospital.available_ambulances
+    if available is None or available <= 0 or current_hospital.total_ambulances is None or available > current_hospital.total_ambulances:
+        return error_response("FLEET_UNAVAILABLE", "No confirmed ambulance capacity", 409)
+    registration = dispatch_in.ambulance_number.upper()
+    normalized = func.replace(func.replace(func.upper(HospitalEmergencyAlert.ambulance_number), " ", ""), "-", "")
+    busy = db.query(HospitalEmergencyAlert).filter(
+        HospitalEmergencyAlert.hospital_id == current_hospital.id,
+        HospitalEmergencyAlert.status == "DISPATCHED",
+        normalized == registration.replace(" ", "").replace("-", ""),
+    ).with_for_update().first()
+    if busy:
+        return error_response("UNIT_BUSY", "Ambulance is already assigned", 409)
 
     alert.status = "DISPATCHED"
-    alert.ambulance_number = amb_num
-    alert.driver_name = driver
-    alert.driver_phone = phone
-    alert.eta_minutes = eta
-    alert.notes = notes_text
+    alert.ambulance_number = registration
+    alert.driver_name = dispatch_in.driver_name
+    alert.driver_phone = dispatch_in.driver_phone
+    alert.eta_minutes = dispatch_in.eta_minutes
+    alert.notes = dispatch_in.notes or None
     alert.dispatched_at = datetime.utcnow()
-
-    # Update available ambulance count
-    if current_hospital.available_ambulances > 0:
-        current_hospital.available_ambulances -= 1
-
-    # Update accident record
-    accident = alert.accident
-    if accident:
-        accident.status = f"ambulance_dispatched ({amb_num})"
-
+    current_hospital.available_ambulances -= 1
+    accident.status = "ambulance_dispatched"
+    db.query(HospitalEmergencyAlert).filter(
+        HospitalEmergencyAlert.accident_id == accident.id,
+        HospitalEmergencyAlert.id != alert.id,
+        HospitalEmergencyAlert.status == "PENDING",
+    ).update({"status": "ASSIGNED_ELSEWHERE"}, synchronize_session=False)
     db.commit()
     db.refresh(alert)
 
     data = format_alert_response(alert, db)
-    return success_response(data=data, message=f"Ambulance {amb_num} dispatched directly! ETA: {eta} mins")
+    return success_response(data=data, message="Dispatch recorded")
 
 @router.put("/fleet")
 @router.patch("/fleet")
@@ -221,11 +247,16 @@ def update_hospital_fleet(
     current_hospital: Hospital = Depends(get_current_hospital),
     db: Session = Depends(get_db)
 ):
-    if fleet_in.total_ambulances is not None:
-        current_hospital.total_ambulances = max(1, fleet_in.total_ambulances)
-    if fleet_in.available_ambulances is not None:
-        current_hospital.available_ambulances = max(0, min(fleet_in.available_ambulances, current_hospital.total_ambulances))
-
+    db.refresh(current_hospital, with_for_update=True)
+    total = fleet_in.total_ambulances if fleet_in.total_ambulances is not None else current_hospital.total_ambulances
+    available = fleet_in.available_ambulances if fleet_in.available_ambulances is not None else current_hospital.available_ambulances
+    if total is None or available is None or available > total:
+        return error_response("INVALID_FLEET", "Provide valid total and available counts", 422)
+    assigned = db.query(HospitalEmergencyAlert).filter_by(hospital_id=current_hospital.id, status="DISPATCHED").count()
+    if available + assigned > total:
+        return error_response("INVALID_FLEET", "Fleet has active dispatches", 409)
+    current_hospital.total_ambulances = total
+    current_hospital.available_ambulances = available
     db.commit()
     db.refresh(current_hospital)
     data = HospitalResponse.model_validate(current_hospital).model_dump()
@@ -245,24 +276,32 @@ def admit_patient(
     if not alert:
         return error_response("NOT_FOUND", "Emergency alert not found", status_code=404)
 
+    if notes and "notes" in notes and (
+        not isinstance(notes["notes"], str) or len(notes["notes"]) > 10000
+    ):
+        return error_response("INVALID_NOTES", "Admission notes must be text up to 10000 characters", 422)
+    accident = lock_assignment(db, alert, current_hospital)
+    if alert.status == "ADMITTED":
+        return success_response(format_alert_response(alert, db), "Already admitted")
+    if alert.status != "DISPATCHED" or not accident.status.startswith("ambulance_dispatched"):
+        return error_response("INVALID_STATE", "Admission requires this hospital's active dispatch", 409)
     alert.status = "ADMITTED"
     alert.admitted_at = datetime.utcnow()
     if notes and "notes" in notes:
         alert.notes = notes["notes"]
 
     # Free up ambulance
-    if current_hospital.available_ambulances < current_hospital.total_ambulances:
+    if (current_hospital.available_ambulances is not None and current_hospital.total_ambulances is not None
+            and current_hospital.available_ambulances < current_hospital.total_ambulances):
         current_hospital.available_ambulances += 1
 
-    accident = alert.accident
-    if accident:
-        accident.status = "patient_admitted"
+    accident.status = "patient_admitted"
 
     db.commit()
     db.refresh(alert)
 
     data = format_alert_response(alert, db)
-    return success_response(data=data, message="Patient successfully marked as Admitted/Treated")
+    return success_response(data=data, message="Admission recorded")
 
 @router.get("/stats")
 def get_hospital_stats(current_hospital: Hospital = Depends(get_current_hospital), db: Session = Depends(get_db)):

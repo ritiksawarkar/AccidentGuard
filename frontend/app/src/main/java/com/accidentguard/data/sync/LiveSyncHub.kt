@@ -11,42 +11,68 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.roundToInt
 
 data class SyncedEmergency(
     val emergencyId: String,
+    val routeProfile: String? = null,
     val backendAlertId: Long? = null,
     val backendAccidentId: Long? = null,
-    val victimName: String = "Driver",
-    val victimPhone: String = "N/A",
-    val vehicleName: String = "Vehicle",
-    val vehicleNumber: String = "N/A",
-    val latitude: Double = 23.2120,
-    val longitude: Double = 77.4345,
-    val impactG: Float = 5.2f,
-    val locationText: String = "Live GPS Location",
+    val victimName: String? = null,
+    val victimPhone: String? = null,
+    val vehicleName: String? = null,
+    val vehicleNumber: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val impactG: Float? = null,
+    val locationText: String = "GPS location unavailable",
     val dateTime: String = "",
     val hospitalStatus: String = "PENDING",
-    val hospitalName: String = "City Care Hospital",
-    val hospitalLat: Double = 23.2599,
-    val hospitalLon: Double = 77.4126,
+    val hospitalName: String? = null,
+    val hospitalId: Long? = null,
+    val hospitalLat: Double? = null,
+    val hospitalLon: Double? = null,
     val ambulanceNumber: String? = null,
     val driverName: String? = null,
     val driverPhone: String? = null,
     val etaMinutes: Int? = null,
-    val distanceKm: Double = 4.5,
+    val distanceKm: Double? = null,
     val rejectionReason: String? = null,
     val rejectionRemarks: String? = null,
+    val callSessionId: Int? = null,
+    val dispatchedAt: String? = null,
+    val admittedAt: String? = null,
     val admissionNotes: String? = null,
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
-object LiveSyncHub {
+data class RouteSession(val generation: Long = 0, val offline: Boolean = false)
 
-    private val _userLocation = MutableStateFlow(23.2332 to 77.4343)
-    val userLocation: StateFlow<Pair<Double, Double>> = _userLocation.asStateFlow()
+object LiveSyncHub {
+    private val _routeSession = MutableStateFlow(RouteSession())
+    val routeSession = _routeSession.asStateFlow()
+    private var issued = 0L
+    private var applied = 0L
+
+    // History/alert polls can overlap on different back-stack entries. Never
+    // apply an older snapshot after a newer response or a session transition.
+    fun beginPoll() = ++issued
+
+    fun acceptPoll(sequence: Long, error: Throwable?): Boolean {
+        if (sequence <= applied) return false
+        applied = sequence
+        if (error is retrofit2.HttpException && error.code() in listOf(401, 403)) {
+            clear()
+            return false
+        }
+        _routeSession.update { it.copy(offline = error != null) }
+        return true
+    }
+
+    private val _userLocation = MutableStateFlow<Pair<Double, Double>?>(null)
+    val userLocation: StateFlow<Pair<Double, Double>?> = _userLocation.asStateFlow()
 
     private val _syncedEmergencies = MutableStateFlow<List<SyncedEmergency>>(emptyList())
     val syncedEmergencies: StateFlow<List<SyncedEmergency>> = _syncedEmergencies.asStateFlow()
@@ -54,26 +80,50 @@ object LiveSyncHub {
     private val _lastSyncTimestamp = MutableStateFlow<Long>(0L)
     val lastSyncTimestamp: StateFlow<Long> = _lastSyncTimestamp.asStateFlow()
 
-    fun updateUserLocation(latitude: Double, longitude: Double) {
-        if (latitude != 0.0 && longitude != 0.0) {
+    private var fixTime = 0L
+
+    fun clearLocation() {
+        _userLocation.value = null
+        fixTime = 0L
+    }
+
+    fun clear() {
+        applied = ++issued
+        _routeSession.update { RouteSession(it.generation + 1) }
+        clearLocation()
+        _syncedEmergencies.value = emptyList()
+        _lastSyncTimestamp.value = 0L
+    }
+
+    fun freshPhoneFix() = _userLocation.value?.takeIf {
+        android.os.SystemClock.elapsedRealtime() - fixTime in 0L..15000L
+    }
+
+    fun updateUserLocation(latitude: Double, longitude: Double, measuredAt: Long) {
+        fixTime = measuredAt
+        if (latitude in -90.0..90.0 && longitude in -180.0..180.0) {
             _userLocation.value = latitude to longitude
         }
     }
 
     fun reportUserEmergency(
         emergencyId: String,
+        dateTime: String,
         backendAccidentId: Long? = null,
         victimName: String,
         victimPhone: String,
         vehicleName: String,
         vehicleNumber: String,
-        latitude: Double,
-        longitude: Double,
-        impactG: Float,
+        latitude: Double?,
+        longitude: Double?,
+        impactG: Float?,
         status: String = "PENDING"
     ) {
-        val nowStr = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date())
-        val locText = String.format(Locale.US, "GPS %.4f, %.4f", latitude, longitude)
+        val locText = if (latitude != null && longitude != null) {
+            String.format(Locale.US, "GPS %.4f, %.4f", latitude, longitude)
+        } else {
+            "GPS location unavailable"
+        }
 
         _syncedEmergencies.update { current ->
             val existingIdx = current.indexOfFirst {
@@ -83,18 +133,18 @@ object LiveSyncHub {
             val entry = SyncedEmergency(
                 emergencyId = emergencyId,
                 backendAccidentId = backendAccidentId,
-                victimName = victimName.ifBlank { "Driver" },
-                victimPhone = victimPhone.ifBlank { "N/A" },
-                vehicleName = vehicleName.ifBlank { "Vehicle" },
-                vehicleNumber = vehicleNumber.ifBlank { "N/A" },
+                victimName = victimName.ifBlank { null },
+                victimPhone = victimPhone.ifBlank { null },
+                vehicleName = vehicleName.ifBlank { null },
+                vehicleNumber = vehicleNumber.ifBlank { null },
                 latitude = latitude,
                 longitude = longitude,
                 impactG = impactG,
                 locationText = locText,
-                dateTime = nowStr,
+                dateTime = dateTime,
                 hospitalStatus = status,
-                distanceKm = calculateDistanceKm(latitude, longitude, 23.2599, 77.4126),
-                etaMinutes = estimateEtaMinutes(calculateDistanceKm(latitude, longitude, 23.2599, 77.4126))
+                distanceKm = null,
+                etaMinutes = null
             )
             if (existingIdx >= 0) {
                 current.toMutableList().apply { this[existingIdx] = entry }
@@ -123,96 +173,45 @@ object LiveSyncHub {
         _lastSyncTimestamp.value = System.currentTimeMillis()
     }
 
-    fun upsertFromHospitalAction(
-        emergencyId: String,
-        status: String,
-        hospitalName: String,
-        hospitalLat: Double,
-        hospitalLon: Double,
-        ambulanceNumber: String? = null,
-        driverName: String? = null,
-        driverPhone: String? = null,
-        etaMinutes: Int? = null,
-        rejectionReason: String? = null,
-        rejectionRemarks: String? = null,
-        admissionNotes: String? = null,
-        latitude: Double? = null,
-        longitude: Double? = null
-    ) {
-        _syncedEmergencies.update { current ->
-            val idx = current.indexOfFirst { it.emergencyId == emergencyId }
-            val existing = if (idx >= 0) current[idx] else SyncedEmergency(
-                emergencyId = emergencyId,
-                latitude = latitude ?: _userLocation.value.first,
-                longitude = longitude ?: _userLocation.value.second,
-                dateTime = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date())
-            )
-            val dist = calculateDistanceKm(
-                existing.latitude,
-                existing.longitude,
-                hospitalLat,
-                hospitalLon
-            )
-            val updated = existing.copy(
-                hospitalStatus = status,
-                hospitalName = hospitalName,
-                hospitalLat = hospitalLat,
-                hospitalLon = hospitalLon,
-                ambulanceNumber = ambulanceNumber ?: existing.ambulanceNumber,
-                driverName = driverName ?: existing.driverName,
-                driverPhone = driverPhone ?: existing.driverPhone,
-                etaMinutes = etaMinutes ?: existing.etaMinutes ?: estimateEtaMinutes(dist),
-                distanceKm = dist,
-                rejectionReason = rejectionReason ?: existing.rejectionReason,
-                rejectionRemarks = rejectionRemarks ?: existing.rejectionRemarks,
-                admissionNotes = admissionNotes ?: existing.admissionNotes,
-                updatedAtMillis = System.currentTimeMillis()
-            )
-            if (idx >= 0) {
-                current.toMutableList().apply { this[idx] = updated }
-            } else {
-                listOf(updated) + current
-            }
-        }
-        _lastSyncTimestamp.value = System.currentTimeMillis()
-    }
-
     fun syncFromBackendHospitalAlerts(
         alerts: List<EmergencyAlert>,
         hospitalName: String,
-        hospitalLat: Double,
-        hospitalLon: Double
+        hospitalLat: Double?,
+        hospitalLon: Double?
     ) {
-        if (alerts.isEmpty()) return
         _syncedEmergencies.update { current ->
-            val map = current.associateBy { it.emergencyId }.toMutableMap()
+            val map = linkedMapOf<String, SyncedEmergency>()
             alerts.forEach { alert ->
-                val id = "ACC-LIVE-${alert.accidentId}"
-                val dist = calculateDistanceKm(alert.latitude, alert.longitude, hospitalLat, hospitalLon)
-                val existing = map[id]
+                val id = alert.accidentId.toString()
+                val dist = if (alert.latitude != null && alert.longitude != null && hospitalLat != null && hospitalLon != null) {
+                    calculateDistanceKm(alert.latitude, alert.longitude, hospitalLat, hospitalLon)
+                } else null
                 map[id] = SyncedEmergency(
                     emergencyId = id,
                     backendAlertId = alert.id,
                     backendAccidentId = alert.accidentId,
+                    routeProfile = alert.routeProfile,
                     victimName = alert.victim.userName,
                     victimPhone = alert.victim.userPhone,
                     vehicleName = alert.victim.vehicleName,
                     vehicleNumber = alert.victim.vehicleNumber,
                     latitude = alert.latitude,
                     longitude = alert.longitude,
-                    impactG = alert.impactG.toFloat(),
-                    locationText = String.format(Locale.US, "GPS %.4f, %.4f", alert.latitude, alert.longitude),
+                    impactG = alert.impactG?.toFloat(),
+                    locationText = if (alert.latitude != null && alert.longitude != null) String.format(Locale.US, "GPS %.4f, %.4f", alert.latitude, alert.longitude) else "GPS location unavailable",
                     dateTime = "${alert.dateStr}, ${alert.timeStr}",
                     hospitalStatus = alert.status.uppercase(),
                     hospitalName = hospitalName,
                     hospitalLat = hospitalLat,
                     hospitalLon = hospitalLon,
-                    ambulanceNumber = alert.ambulanceNumber ?: existing?.ambulanceNumber,
-                    driverName = alert.driverName ?: existing?.driverName,
-                    driverPhone = alert.driverPhone ?: existing?.driverPhone,
-                    etaMinutes = alert.etaMinutes ?: existing?.etaMinutes ?: estimateEtaMinutes(dist),
+                    ambulanceNumber = alert.ambulanceNumber,
+                    driverName = alert.driverName,
+                    driverPhone = alert.driverPhone,
+                    etaMinutes = alert.etaMinutes,
                     distanceKm = dist,
-                    admissionNotes = alert.notes ?: existing?.admissionNotes,
+                    dispatchedAt = alert.dispatchedAt,
+                    admittedAt = alert.admittedAt,
+                    admissionNotes = alert.notes,
                     updatedAtMillis = System.currentTimeMillis()
                 )
             }
@@ -222,47 +221,30 @@ object LiveSyncHub {
     }
 
     fun syncFromBackendUserAccidents(accidents: List<Accident>) {
-        val activeBackendAccidents = accidents.filter { it.source == "backend" }
-        if (activeBackendAccidents.isEmpty()) return
-
-        _syncedEmergencies.update { current ->
-            val map = current.associateBy { it.emergencyId }.toMutableMap()
-            activeBackendAccidents.forEach { acc ->
-                val id = "ACC-LIVE-${acc.id}"
-                val existing = map[id]
-                val mappedStatus = when {
-                    acc.status.contains("admitted", ignoreCase = true) -> "ADMITTED"
-                    acc.status.contains("dispatched", ignoreCase = true) -> "DISPATCHED"
-                    acc.status.contains("cancelled", ignoreCase = true) -> "CANCELLED"
-                    else -> existing?.hospitalStatus ?: "PENDING"
-                }
-                val parsedAmb = if (acc.status.contains("(") && acc.status.contains(")")) {
-                    acc.status.substringAfter("(").substringBefore(")").trim()
-                } else {
-                    existing?.ambulanceNumber
-                }
-                map[id] = (existing ?: SyncedEmergency(
-                    emergencyId = id,
-                    backendAccidentId = acc.id,
-                    latitude = acc.latitude,
-                    longitude = acc.longitude,
-                    impactG = acc.impactG,
-                    locationText = String.format(Locale.US, "GPS %.4f, %.4f", acc.latitude, acc.longitude),
-                    dateTime = "${acc.dateStr}, ${acc.timeStr}"
-                )).copy(
-                    hospitalStatus = mappedStatus,
-                    ambulanceNumber = parsedAmb,
-                    updatedAtMillis = System.currentTimeMillis()
-                )
+        _syncedEmergencies.value = accidents.map { acc ->
+            val status = when {
+                acc.status == "patient_admitted" -> "ADMITTED"
+                acc.status.startsWith("ambulance_dispatched") -> "DISPATCHED"
+                acc.status == "cancelled" -> "CANCELLED"
+                acc.status == "emergency_sent" -> "PENDING"
+                else -> acc.status.uppercase()
             }
-            map.values.sortedByDescending { it.updatedAtMillis }
+            SyncedEmergency(
+                emergencyId = acc.id.toString(), backendAccidentId = acc.id,
+                routeProfile = acc.routeProfile,
+                latitude = acc.latitude, longitude = acc.longitude, impactG = acc.impactG,
+                locationText = if (acc.latitude != null && acc.longitude != null)
+                    String.format(Locale.US, "%.4f, %.4f", acc.latitude, acc.longitude)
+                    else "GPS unavailable",
+                dateTime = "${acc.dateStr}, ${acc.timeStr}",
+                hospitalStatus = status, hospitalName = acc.hospitalName,
+                hospitalId = acc.hospitalId, hospitalLat = acc.hospitalLat, hospitalLon = acc.hospitalLon,
+                ambulanceNumber = acc.ambulanceNumber, driverName = acc.driverName,
+                driverPhone = acc.driverPhone, etaMinutes = acc.etaMinutes,
+                callSessionId = acc.callSessionId, dispatchedAt = acc.dispatchedAt, admittedAt = acc.admittedAt
+            )
         }
         _lastSyncTimestamp.value = System.currentTimeMillis()
-    }
-
-    fun latestActiveForUser(): SyncedEmergency? {
-        return _syncedEmergencies.value.firstOrNull { it.hospitalStatus != "CANCELLED" }
-            ?: _syncedEmergencies.value.firstOrNull()
     }
 
     fun calculateDistanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -276,8 +258,4 @@ object LiveSyncHub {
         return ((earthRadiusKm * c) * 10.0).roundToInt() / 10.0
     }
 
-    fun estimateEtaMinutes(distanceKm: Double): Int {
-        // Avg emergency response speed ~32 km/h in city traffic
-        return (distanceKm / 32.0 * 60.0).roundToInt().coerceIn(3, 60)
-    }
 }

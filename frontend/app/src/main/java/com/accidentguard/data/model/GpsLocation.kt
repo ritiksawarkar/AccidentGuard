@@ -7,6 +7,6 @@ data class GpsLocation(
     @SerializedName("vehicle_id") val vehicleId: Long,
     @SerializedName("latitude") val latitude: Double,
     @SerializedName("longitude") val longitude: Double,
-    @SerializedName("speed") val speed: Float,
+    @SerializedName("speed") val speed: Float?,
     @SerializedName("timestamp") val timestamp: String
 )

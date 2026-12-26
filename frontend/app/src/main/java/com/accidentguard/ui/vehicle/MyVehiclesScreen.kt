@@ -61,7 +61,7 @@ fun MyVehiclesScreen(
                 year = "—",
                 fuelType = "—",
                 isCar = !v.name.contains("shine", ignoreCase = true) && !v.name.contains("bike", ignoreCase = true),
-                isActive = v.isActive || index == 0
+                isActive = v.isActive
             )
         }
     }
@@ -261,9 +261,9 @@ fun VehicleCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 MonitoringStatusIndicator(
-                    label = if (vehicle.isActive) "Monitoring Active" else "Inactive",
+                    label = if (vehicle.isActive) "Registered" else "Inactive",
                     color = if (vehicle.isActive) UserSafeGreen else colors.textMuted,
-                    isLivePulse = vehicle.isActive
+                    isLivePulse = false
                 )
                 Icon(
                     imageVector = Icons.Rounded.ChevronRight,

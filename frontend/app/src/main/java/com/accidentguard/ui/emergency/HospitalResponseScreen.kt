@@ -41,19 +41,25 @@ data class HospitalItem(
 @Composable
 fun HospitalResponseScreen(
     navController: NavController,
-    accidentId: String = "ACC-2025-0342"
+    accidentId: String = ""
 ) {
     val syncViewModel: UserEmergencySyncViewModel = viewModel()
     val syncedList by syncViewModel.syncedEmergencies.collectAsState()
     val live = syncedList.find { it.emergencyId == accidentId }
-        ?: syncedList.firstOrNull { it.hospitalStatus != "CANCELLED" }
+    if (live == null) {
+        androidx.compose.foundation.layout.Column {
+            Text("Requested emergency unavailable")
+            TextButton(onClick = { navController.popBackStack() }) { Text("Back") }
+        }
+        return
+    }
 
     var selectedTab by remember { mutableStateOf(0) } // 0: Responding, 1: Nearby
 
-    val liveHospitalItem = live?.let {
+    val liveHospitalItem = live.takeIf { it.hospitalName != null }?.let {
         val statusLabel = when (it.hospitalStatus.uppercase()) {
             "ACCEPTED" -> "Accepted • Preparing Dispatch"
-            "DISPATCHED", "ON_THE_WAY" -> "Dispatched • ${it.ambulanceNumber ?: "Ambulance En Route"}"
+            "DISPATCHED", "ON_THE_WAY" -> "Dispatched • ${it.ambulanceNumber ?: "Ambulance unavailable"}"
             "ARRIVED_AT_SCENE" -> "Ambulance At Scene"
             "ARRIVED_AT_HOSPITAL" -> "Arrived at Hospital"
             "ADMITTED" -> "Patient Admitted"
@@ -64,44 +70,18 @@ fun HospitalResponseScreen(
         }
         val accepted = it.hospitalStatus.uppercase() !in setOf("PENDING", "REJECTED", "CANCELLED")
         HospitalItem(
-            name = it.hospitalName,
-            distance = "${it.distanceKm} km",
-            role = if (accepted) "Primary Responder (Live)" else "Notified",
+            name = it.hospitalName ?: "Hospital unavailable",
+            distance = it.distanceKm?.let { distance -> "$distance km straight-line" } ?: "Unavailable",
+            role = if (accepted) "Responding hospital" else null,
             statusText = statusLabel,
             isAccepted = accepted,
             isPending = it.hospitalStatus.uppercase() == "PENDING"
         )
     }
 
-    val respondingHospitals = listOfNotNull(liveHospitalItem?.takeIf { it.isAccepted }) + listOf(
-        HospitalItem(
-            name = "City Care Hospital",
-            distance = "4.1 km",
-            role = "Backup",
-            statusText = "Accepted • On Standby",
-            isAccepted = true,
-            isPending = false
-        )
-    )
+    val respondingHospitals = listOfNotNull(liveHospitalItem?.takeIf { it.isAccepted })
 
-    val nearbyHospitals = listOfNotNull(liveHospitalItem?.takeIf { !it.isAccepted }) + listOf(
-        HospitalItem(
-            name = "LifeLine Hospital",
-            distance = "5.6 km",
-            role = null,
-            statusText = "Pending Response",
-            isAccepted = false,
-            isPending = true
-        ),
-        HospitalItem(
-            name = "Apollo Emergency Center",
-            distance = "6.2 km",
-            role = null,
-            statusText = "Notified",
-            isAccepted = false,
-            isPending = false
-        )
-    )
+    val nearbyHospitals = listOfNotNull(liveHospitalItem?.takeIf { !it.isAccepted })
 
     Scaffold(
         topBar = {
@@ -294,7 +274,7 @@ fun HospitalResponseScreen(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "The first hospital to dispatch an ambulance is your primary responder.",
+                        text = "Only backend-confirmed responses are shown.",
                         fontSize = 12.sp,
                         color = BrandPurpleDark,
                         lineHeight = 16.sp

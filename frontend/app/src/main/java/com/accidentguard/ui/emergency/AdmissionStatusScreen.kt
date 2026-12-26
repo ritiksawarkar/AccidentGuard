@@ -32,23 +32,30 @@ import com.accidentguard.viewmodel.UserEmergencySyncViewModel
 @Composable
 fun AdmissionStatusScreen(
     navController: NavController,
-    accidentId: String = "ACC-2025-0342"
+    accidentId: String = ""
 ) {
     val syncViewModel: UserEmergencySyncViewModel = viewModel()
     val syncedList by syncViewModel.syncedEmergencies.collectAsState()
     val live = syncedList.find { it.emergencyId == accidentId }
-        ?: syncedList.firstOrNull { it.hospitalStatus != "CANCELLED" }
+    if (live == null) {
+        androidx.compose.foundation.layout.Column {
+            Text("Requested emergency unavailable")
+            TextButton(onClick = { navController.popBackStack() }) { Text("Back") }
+        }
+        return
+    }
 
     val statusLabel = when (live?.hospitalStatus?.uppercase()) {
         "ADMITTED" -> "Admitted"
         "DISCHARGED" -> "Discharged"
         "COMPLETED" -> "Care Completed"
-        "DISPATCHED", "ON_THE_WAY", "ARRIVED_AT_SCENE", "ARRIVED_AT_HOSPITAL" -> "En Route to Hospital"
+        "DISPATCHED", "ON_THE_WAY", "ARRIVED_AT_SCENE", "ARRIVED_AT_HOSPITAL" -> "Dispatch recorded"
         "ACCEPTED" -> "Accepted by Hospital"
         "REJECTED" -> "Referred / Rejected"
-        else -> "Pending Admission"
+        "CANCELLED" -> "Cancelled"
+        else -> "Admission unconfirmed"
     }
-    val hospitalName = live?.hospitalName ?: "City Care Hospital"
+    val hospitalName = live?.hospitalName ?: "Hospital unavailable"
     Scaffold(
         topBar = {
             UserTopBar(
@@ -127,8 +134,8 @@ fun AdmissionStatusScreen(
                     // Detail rows with icons
                     DetailItem(
                         icon = Icons.Default.AccessTime,
-                        label = "Updated At",
-                        value = live?.dateTime?.ifBlank { "Just now" } ?: "10:52 AM, 12 Jan 2025"
+                        label = "Admitted at (UTC)",
+                        value = live.admittedAt ?: "Unavailable"
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -136,7 +143,7 @@ fun AdmissionStatusScreen(
                     DetailItem(
                         icon = Icons.Default.MeetingRoom,
                         label = "Ward / Notes",
-                        value = live?.admissionNotes?.ifBlank { "Emergency Ward" } ?: "Emergency Ward"
+                        value = live.admissionNotes ?: "Unavailable"
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -144,7 +151,7 @@ fun AdmissionStatusScreen(
                     DetailItem(
                         icon = Icons.Default.Group,
                         label = "Ambulance",
-                        value = live?.ambulanceNumber ?: "Assigned"
+                        value = live?.ambulanceNumber ?: "Unavailable"
                     )
                 }
             }
@@ -193,7 +200,7 @@ fun AdmissionStatusScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Rameshwari Trauma Center",
+                            text = hospitalName,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = BrandPurpleDark

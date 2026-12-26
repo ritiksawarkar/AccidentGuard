@@ -36,7 +36,7 @@ data class HistoryDisplayItem(
     val status: String,
     val dateTime: String,
     val dateStr: String,
-    val impactG: Float,
+    val impactG: Float?,
     val isHighImpact: Boolean,
     val statusColor: Color
 )
@@ -59,7 +59,7 @@ fun AccidentHistoryScreen(
         viewModel.fetchAccidentHistory()
     }
 
-    val statusTabs = listOf("All", "Admitted", "Resolved", "Cancelled")
+    val statusTabs = listOf("All", "Recorded", "Dispatched", "Admitted", "Cancelled")
     val severityTabs = listOf("All", "High (>=4G)", "Standard (<4G)")
     val dateTabs = listOf("All Dates", "Today", "This Month")
     val todayToken = remember {
@@ -77,16 +77,12 @@ fun AccidentHistoryScreen(
 
     val historyItems = remember(state.accidents) {
         state.accidents.map { acc ->
-            val isCancelled = acc.status.contains("cancel", ignoreCase = true)
-            val isEmergencyActive = acc.status.equals("emergency_sent", ignoreCase = true) ||
-                acc.status.contains("accept", ignoreCase = true) ||
-                acc.status.contains("dispatch", ignoreCase = true) ||
-                acc.status.contains("admit", ignoreCase = true)
-
             val mappedStatus = when {
-                isCancelled -> "Cancelled"
-                isEmergencyActive -> "Admitted"
-                else -> "Resolved"
+                acc.status == "cancelled" -> "Cancelled"
+                acc.status == "patient_admitted" -> "Admitted"
+                acc.status.startsWith("ambulance_dispatched") -> "Dispatched"
+                acc.status == "emergency_sent" || acc.status == "pending" -> "Recorded"
+                else -> acc.status
             }
             val color = when (mappedStatus) {
                 "Cancelled" -> UserWarningOrange
@@ -94,13 +90,13 @@ fun AccidentHistoryScreen(
                 else -> UserSafeGreen
             }
             HistoryDisplayItem(
-                id = "ACC-${acc.id}",
+                id = acc.id.toString(),
                 rawAccident = acc,
                 status = mappedStatus,
                 dateTime = "${acc.dateStr}, ${acc.timeStr}",
                 dateStr = acc.dateStr,
                 impactG = acc.impactG,
-                isHighImpact = acc.impactG >= 4.0f,
+                isHighImpact = acc.impactG != null && acc.impactG >= 4.0f,
                 statusColor = color
             )
         }
@@ -111,7 +107,7 @@ fun AccidentHistoryScreen(
             val matchesStatus = selectedStatusFilter == "All" || item.status.equals(selectedStatusFilter, ignoreCase = true)
             val matchesSeverity = when (selectedSeverityFilter) {
                 "High (>=4G)" -> item.isHighImpact
-                "Standard (<4G)" -> !item.isHighImpact
+                "Standard (<4G)" -> item.impactG != null && !item.isHighImpact
                 else -> true
             }
             val matchesDate = when (selectedDateFilter) {
@@ -341,19 +337,16 @@ fun AccidentHistoryScreen(
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     items(filteredList, key = { it.id }) { item ->
-                        val coords = String.format(
-                            Locale.US,
-                            "Lat %.4f, Lon %.4f",
-                            item.rawAccident.latitude,
-                            item.rawAccident.longitude
-                        )
+                        val coords = if (item.rawAccident.latitude != null && item.rawAccident.longitude != null)
+                            String.format(Locale.US, "%.4f, %.4f", item.rawAccident.latitude, item.rawAccident.longitude)
+                        else "GPS unavailable"
                         EmergencyHistoryCard(
                             incidentId = item.id,
                             statusLabel = item.status,
                             statusColor = item.statusColor,
                             dateTime = item.dateTime,
                             locationSummary = coords,
-                            impactSummary = "${item.impactG}G Impact",
+                            impactSummary = item.impactG?.let { "$it G Impact" } ?: "Impact unavailable",
                             onClick = { selectedDetailItem = item }
                         )
                     }
@@ -386,15 +379,12 @@ fun AccidentHistoryScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     HistoryDetailRow("Recorded Time", item.dateTime, colors)
-                    HistoryDetailRow("Impact Force", "${item.impactG} G", colors)
+                    HistoryDetailRow("Impact Force", item.impactG?.let { "$it G" } ?: "Unavailable", colors)
                     HistoryDetailRow(
                         "GPS Coordinates",
-                        String.format(
-                            Locale.US,
-                            "%.5f, %.5f",
-                            item.rawAccident.latitude,
-                            item.rawAccident.longitude
-                        ),
+                        if (item.rawAccident.latitude != null && item.rawAccident.longitude != null)
+                            String.format(Locale.US, "%.5f, %.5f", item.rawAccident.latitude, item.rawAccident.longitude)
+                        else "GPS unavailable",
                         colors
                     )
                     HistoryDetailRow("Backend Status", item.rawAccident.status, colors)

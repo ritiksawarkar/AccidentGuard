@@ -203,6 +203,7 @@ fun EmergencyAlertCard(
         EmergencySeverity.CRITICAL, EmergencySeverity.HIGH -> EmergencyRed to EmergencyRedBg
         EmergencySeverity.MEDIUM -> WarningOrange to WarningOrangeBg
         EmergencySeverity.LOW -> SuccessGreen to SuccessGreenBg
+        EmergencySeverity.UNKNOWN -> TextMuted to CardBorder
     }
 
     HospitalCard(
@@ -321,14 +322,6 @@ fun EmergencyAlertCard(
                             fontWeight = FontWeight.SemiBold,
                             color = TealAccent
                         )
-                        if (alert.etaMinutes > 0 && alert.status == EmergencyStatus.DISPATCHED) {
-                            Text(
-                                text = "ETA ${alert.etaMinutes}m",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = DeepNavy
-                            )
-                        }
                     }
                 }
             }

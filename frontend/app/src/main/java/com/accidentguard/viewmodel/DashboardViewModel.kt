@@ -16,11 +16,11 @@ data class DashboardUiState(
     val vehicleName: String = "No vehicle added",
     val vehicleNumber: String = "",
     val vehicleStatus: String = "Not connected",
-    val speedKmh: Float = 0.0f,
+    val speedKmh: Float? = null,
     val obstacleDistanceCm: Float = 0.0f,
     val obstacleStatus: String = "STANDBY",
     val gpsStatus: String = "Not connected",
-    val batteryPercent: Int = 0,
+    val batteryPercent: Int? = null,
     val distanceTodayKm: Float = 0.0f,
     val drivingTimeMin: Int = 0,
     val maxSpeedKmh: Float = 0.0f,
@@ -84,8 +84,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     userName = userName,
                     vehicleName = vehicle.name,
                     vehicleNumber = vehicle.vehicleNumber,
-                    vehicleStatus = vehicle.status.replaceFirstChar { it.uppercase() },
-                    speedKmh = gps?.speed ?: 0.0f,
+                    vehicleStatus = if (hasSensor) "Recent telemetry" else "Unavailable",
+                    speedKmh = gps?.speed,
                     obstacleDistanceCm = currentDist,
                     obstacleStatus = obstacleStatusText,
                     gpsStatus = if (gps != null) "GPS Active" else "Waiting GPS",
@@ -93,9 +93,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     hasSensorTelemetry = hasSensor,
                     hasGpsFix = gps != null,
                     safetyStatusText = when {
-                        !hasSensor -> "Connected • Waiting for live ESP32 telemetry"
+                        !hasSensor -> "Waiting for vehicle telemetry"
                         currentDist < 20 -> "Warning: Close obstacle detected"
-                        else -> "Vehicle protection active & clear"
+                        else -> "Recent obstacle measurement"
                     },
                     isLoading = false
                 )
@@ -105,11 +105,11 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     vehicleName = "No vehicle added",
                     vehicleNumber = "",
                     vehicleStatus = "Not connected",
-                    speedKmh = 0.0f,
+                    speedKmh = null,
                     obstacleDistanceCm = 0.0f,
                     obstacleStatus = "STANDBY",
                     gpsStatus = "No vehicle registered",
-                    batteryPercent = 0,
+                    batteryPercent = null,
                     hasSensorTelemetry = false,
                     hasGpsFix = false,
                     safetyStatusText = "Add a vehicle to start real-time monitoring",

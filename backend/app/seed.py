@@ -1,9 +1,28 @@
+import os
+
+from app.config import settings
 from app.database import SessionLocal
 from app.models import User, Vehicle, GpsLocation, SensorReading, Accident, EmergencyContact, Notification
 from app.utils.security import hash_password
 from datetime import datetime
 
 def seed_database():
+    database_url = settings.DATABASE_URL
+    allowed_local_hosts = {"localhost", "127.0.0.1", "::1"}
+    explicitly_allowed_database = os.getenv("ACCIDENTGUARD_DEMO_DB_NAME")
+    if (
+        os.getenv("ACCIDENTGUARD_ALLOW_DEMO_SEED") != "true"
+        or not settings.DEBUG
+        or database_url.host not in allowed_local_hosts
+        or not explicitly_allowed_database
+        or database_url.database != explicitly_allowed_database
+        or explicitly_allowed_database.lower() in {"production", "prod", "accidentguard_prod"}
+    ):
+        raise RuntimeError(
+            "Demo seeding requires DEBUG=true, ACCIDENTGUARD_ALLOW_DEMO_SEED=true, "
+            "and a non-production localhost database."
+        )
+
     db = SessionLocal()
     try:
         from app.models.hospital import Hospital, HospitalEmergencyAlert

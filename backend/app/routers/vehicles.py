@@ -16,8 +16,8 @@ def create_vehicle(vehicle_in: VehicleCreate, current_user: User = Depends(get_c
         name=vehicle_in.name,
         vehicle_number=vehicle_in.vehicle_number,
         device_id=vehicle_in.device_id,
-        status="connected",
-        battery_level=100
+        status="unavailable",
+        battery_level=None
     )
     db.add(vehicle)
     db.commit()

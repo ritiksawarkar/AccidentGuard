@@ -43,93 +43,39 @@ enum class StepStatus {
 @Composable
 fun EmergencyTimelineScreen(
     navController: NavController,
-    accidentId: String = "ACC-2025-0342"
+    accidentId: String = ""
 ) {
     val syncViewModel: UserEmergencySyncViewModel = viewModel()
     val syncedList by syncViewModel.syncedEmergencies.collectAsState()
     val live = syncedList.find { it.emergencyId == accidentId }
-        ?: syncedList.firstOrNull { it.hospitalStatus != "CANCELLED" }
+    if (live == null) {
+        androidx.compose.foundation.layout.Column {
+            Text("Requested emergency unavailable")
+            TextButton(onClick = { navController.popBackStack() }) { Text("Back") }
+        }
+        return
+    }
 
-    val status = live?.hospitalStatus?.uppercase() ?: "PENDING"
-    val hospitalName = live?.hospitalName ?: "City Care Hospital"
-    val ambText = live?.ambulanceNumber?.let { "$it (${live.driverName ?: "Team"})" } ?: "Assigning..."
-    val etaText = live?.etaMinutes?.let { "ETA: $it min (${live.distanceKm} km)" } ?: "En route..."
-
-    val isAcceptedOrLater = status in setOf("ACCEPTED", "DISPATCHED", "ON_THE_WAY", "ARRIVED_AT_SCENE", "ARRIVED_AT_HOSPITAL", "ADMITTED", "DISCHARGED", "COMPLETED")
-    val isDispatchedOrLater = status in setOf("DISPATCHED", "ON_THE_WAY", "ARRIVED_AT_SCENE", "ARRIVED_AT_HOSPITAL", "ADMITTED", "DISCHARGED", "COMPLETED")
-    val isEnRouteDone = status in setOf("ARRIVED_AT_SCENE", "ARRIVED_AT_HOSPITAL", "ADMITTED", "DISCHARGED", "COMPLETED")
-    val isArrivedHospital = status in setOf("ARRIVED_AT_HOSPITAL", "ADMITTED", "DISCHARGED", "COMPLETED")
-    val isAdmitted = status in setOf("ADMITTED", "DISCHARGED", "COMPLETED")
-
+    val status = live.hospitalStatus
+    val hospitalName = live.hospitalName ?: "Hospital unavailable"
     val steps = listOf(
-        TimelineStep("Accident Detected", live?.dateTime?.ifBlank { "Just now" } ?: "10:24 AM", StepStatus.COMPLETED),
-        TimelineStep("Emergency Alert Sent", "Synced live", StepStatus.COMPLETED),
-        TimelineStep(
-            "Hospitals Notified",
-            if (isAcceptedOrLater) "$hospitalName notified" else "Waiting for hospital...",
-            if (isAcceptedOrLater) StepStatus.COMPLETED else StepStatus.IN_PROGRESS,
-            Screen.HospitalResponse.createRoute(accidentId)
-        ),
-        TimelineStep(
-            "Hospital Response",
-            when {
-                status == "REJECTED" -> "Rejected: ${live?.rejectionReason ?: "Unavailable"}"
-                isAcceptedOrLater -> "Accepted by $hospitalName"
-                else -> "Waiting for acceptance..."
-            },
-            when {
-                isAcceptedOrLater -> StepStatus.COMPLETED
-                status == "REJECTED" -> StepStatus.IN_PROGRESS
-                else -> StepStatus.PENDING
-            },
-            Screen.HospitalResponse.createRoute(accidentId)
-        ),
-        TimelineStep(
-            "Ambulance Dispatched",
-            if (isDispatchedOrLater) ambText else "Pending...",
-            when {
-                isDispatchedOrLater -> StepStatus.COMPLETED
-                status == "ACCEPTED" -> StepStatus.IN_PROGRESS
-                else -> StepStatus.PENDING
-            },
-            Screen.AmbulanceTracking.createRoute(accidentId)
-        ),
-        TimelineStep(
-            "En Route",
-            when {
-                isEnRouteDone -> "Arrived at scene"
-                isDispatchedOrLater -> etaText
-                else -> "Pending..."
-            },
-            when {
-                isEnRouteDone -> StepStatus.COMPLETED
-                isDispatchedOrLater -> StepStatus.IN_PROGRESS
-                else -> StepStatus.PENDING
-            },
-            Screen.AmbulanceTracking.createRoute(accidentId)
-        ),
-        TimelineStep(
-            "Arrived at Hospital",
-            if (isArrivedHospital) hospitalName else "Pending...",
-            when {
-                isArrivedHospital -> StepStatus.COMPLETED
-                status == "ARRIVED_AT_SCENE" -> StepStatus.IN_PROGRESS
-                else -> StepStatus.PENDING
-            },
-            Screen.AdmissionStatus.createRoute(accidentId)
-        ),
-        TimelineStep(
-            "Admission",
-            if (isAdmitted) "${status.lowercase().replaceFirstChar { it.uppercase() }} at $hospitalName" else "Pending...",
-            if (isAdmitted) StepStatus.COMPLETED else StepStatus.PENDING,
-            Screen.AdmissionStatus.createRoute(accidentId)
-        )
+        TimelineStep("Emergency recorded", live.dateTime.ifBlank { "Time unavailable" }, StepStatus.COMPLETED),
+        TimelineStep("Contact delivery", "Delivery receipt unavailable", StepStatus.PENDING),
+        TimelineStep("Hospital response", hospitalName,
+            if (live.hospitalName != null) StepStatus.COMPLETED else StepStatus.PENDING,
+            Screen.HospitalResponse.createRoute(accidentId)),
+        TimelineStep("Ambulance dispatch", live.dispatchedAt?.let { "$it UTC" } ?: "Time unavailable",
+            if (live.dispatchedAt != null) StepStatus.COMPLETED else StepStatus.PENDING,
+            Screen.AmbulanceTracking.createRoute(accidentId)),
+        TimelineStep("Admission", live.admittedAt?.let { "$it UTC" } ?: "Time unavailable",
+            if (live.admittedAt != null) StepStatus.COMPLETED else StepStatus.PENDING,
+            Screen.AdmissionStatus.createRoute(accidentId))
     )
 
     Scaffold(
         topBar = {
             UserTopBar(
-                title = "Emergency In Progress",
+                title = "Emergency • $status",
                 onBackClick = {
                     if (!navController.popBackStack()) {
                         navController.navigate(Screen.Dashboard.route)
@@ -173,7 +119,7 @@ fun EmergencyTimelineScreen(
                         color = EmergencyRedLight
                     ) {
                         Text(
-                            text = "High",
+                            text = live.impactG?.let { "$it G" } ?: "Impact unavailable",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = EmergencyRed,
@@ -301,34 +247,33 @@ fun EmergencyTimelineScreen(
 
             Spacer(modifier = Modifier.height(28.dp))
 
-            // Bottom Action Button: "Emergency Call (Live)"
-            Button(
-                onClick = {
-                    navController.navigate(Screen.ActiveCallTransition.createRoute(1, "Emergency Center"))
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = BrandPurplePrimary)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Call,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Emergency Call (Live)",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
+            live.callSessionId?.let { sessionId ->
+                Button(
+                    onClick = {
+                        navController.navigate(Screen.ActiveCallTransition.createRoute(sessionId))
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandPurplePrimary)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Call,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Open emergency call",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
             }
-
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
-

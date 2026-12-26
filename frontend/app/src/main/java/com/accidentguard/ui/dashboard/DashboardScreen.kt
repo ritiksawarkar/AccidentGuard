@@ -52,7 +52,7 @@ fun DashboardScreen(
     val contactState by contactViewModel.uiState.collectAsState()
 
     val activeSynced = syncedEmergencies.firstOrNull {
-        it.hospitalStatus !in setOf("CANCELLED", "DISCHARGED", "COMPLETED")
+        it.hospitalStatus in setOf("PENDING", "ACCEPTED", "DISPATCHED", "ON_THE_WAY", "ARRIVED_AT_SCENE")
     }
     val unreadNotificationsCount = remember(syncedEmergencies, contactState.receivedInvitations) {
         val activeEvents = syncedEmergencies.count { it.hospitalStatus != "CANCELLED" }
@@ -78,14 +78,15 @@ fun DashboardScreen(
     }
 
     val hasVehicle = state.vehicleName != "No vehicle" && state.vehicleName != "No vehicle added"
-    val hasGpsReady = locationState.isGpsEnabled && locationState.hasPermission
+    val hasGpsReady = locationState.isGpsEnabled && locationState.hasPermission && locationState.latitude != null && locationState.longitude != null
 
     val (protectionLabel, protectionColor) = when {
         activeSynced != null -> "EMERGENCY" to UserDangerRed
         !hasVehicle -> "SETUP" to UserWarningOrange
         state.obstacleStatus == "CRITICAL" || state.obstacleStatus == "DANGER" -> "WARNING" to UserDangerRed
         state.obstacleStatus == "WARNING" -> "CAUTION" to UserWarningOrange
-        else -> "PROTECTED" to UserSafeGreen
+        !state.hasSensorTelemetry -> "UNAVAILABLE" to UserWarningOrange
+        else -> "TELEMETRY RECEIVED" to UserSafeGreen
     }
 
     val obstacleColor = when (state.obstacleStatus) {
@@ -192,7 +193,8 @@ fun DashboardScreen(
                                         text = when {
                                             activeSynced != null -> "Emergency In Progress"
                                             !hasVehicle -> "Add Vehicle to Monitor"
-                                            else -> "Vehicle Monitoring Active"
+                                            !state.hasSensorTelemetry -> "Telemetry unavailable"
+                                            else -> "Vehicle telemetry recorded"
                                         },
                                         color = colors.textPrimary,
                                         fontSize = 15.sp,
@@ -368,7 +370,7 @@ fun DashboardScreen(
                                     color = if (hasVehicle) colors.safeSoftBg else colors.warningSoftBg
                                 ) {
                                     Text(
-                                        text = if (hasVehicle) "Monitoring Active" else "Tap to Add",
+                                        text = if (hasVehicle) "Registered" else "Tap to Add",
                                         color = if (hasVehicle) UserSafeGreen else UserWarningOrange,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -419,7 +421,7 @@ fun DashboardScreen(
             text = {
                 Text(
                     text = if (hasGpsReady) {
-                        "This opens the emergency alert countdown screen to notify nearby hospitals and your emergency contacts with your live GPS location."
+                        "Choose a registered vehicle next. Tap Send Emergency SOS to submit immediately with recent phone GPS if available."
                     } else {
                         "GPS appears disabled or without permission. You can still start the alert screen, or enable GPS first for exact coordinates."
                     },

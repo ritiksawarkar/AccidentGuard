@@ -582,7 +582,7 @@ fun EmergencySOSCard(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (hasGpsLock) "Live GPS ready for dispatch" else "Enable GPS for accurate location",
+                                text = if (hasGpsLock) "Phone GPS recorded" else "Enable GPS for accurate location",
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 12.sp
                             )
@@ -594,7 +594,7 @@ fun EmergencySOSCard(
                         color = Color.White.copy(alpha = 0.18f)
                     ) {
                         Text(
-                            text = if (hasGpsLock) "GPS READY" else "NO GPS",
+                            text = if (hasGpsLock) "GPS RECORDED" else "NO GPS",
                             color = Color.White,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,

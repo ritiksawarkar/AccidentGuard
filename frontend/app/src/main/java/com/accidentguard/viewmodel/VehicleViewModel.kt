@@ -13,24 +13,21 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 data class VehicleMonitoringState(
     val obstacleDistanceCm: Float = 0.0f,
     val obstacleStatus: String = "STANDBY", // SAFE, WARNING, DANGER, CRITICAL, STANDBY
-    val vehicleSpeedKmh: Float = 0.0f,
+    val vehicleSpeedKmh: Float? = null,
     val accelerationG: Float = 0.0f,
     val gyroscopeRadS: Float = 0.0f,
     val mpuStatus: String = "Waiting",
-    val latitude: Double = 0.0,
-    val longitude: Double = 0.0,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
     val gpsStatus: String = "Not connected",
     val esp32Status: String = "Not connected",
     val vehicleName: String = "No vehicle linked",
     val vehicleNumber: String = "",
-    val batteryPercent: Int = 0,
+    val batteryPercent: Int? = null,
     val hasVehicle: Boolean = false,
     val hasTelemetry: Boolean = false,
     val lastUpdatedText: String = "Waiting",
@@ -63,13 +60,11 @@ class VehicleViewModel(application: Application) : AndroidViewModel(application)
         val token = tokenManager.getAuthToken() ?: return
         val vehicleRes = vehicleRepo.getVehicles(token)
         val vehicle = vehicleRes.getOrNull()?.firstOrNull()
-        val nowFormatted = SimpleDateFormat("hh:mm:ss a", Locale.getDefault()).format(Date())
 
         if (vehicle != null) {
             val gpsReading = gpsRepo.getLatestLocation(token, vehicle.id).getOrNull()
-            val (hubLat, hubLon) = LiveSyncHub.userLocation.value
-            val resolvedLat = gpsReading?.latitude ?: hubLat
-            val resolvedLon = gpsReading?.longitude ?: hubLon
+            val resolvedLat = gpsReading?.latitude
+            val resolvedLon = gpsReading?.longitude
 
             val result = sensorRepo.getLatestSensorReading(token, vehicle.id)
             result.onSuccess { reading ->
@@ -101,20 +96,20 @@ class VehicleViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.value = _uiState.value.copy(
                     obstacleDistanceCm = dist,
                     obstacleStatus = statusText,
-                    vehicleSpeedKmh = gpsReading?.speed ?: _uiState.value.vehicleSpeedKmh,
+                    vehicleSpeedKmh = gpsReading?.speed,
                     accelerationG = reading.accelerationG,
                     gyroscopeRadS = reading.gyroscopeRadS,
                     mpuStatus = if (reading.accelerationG > 3.5f) "High Impact" else "Normal",
                     latitude = resolvedLat,
                     longitude = resolvedLon,
-                    gpsStatus = if (gpsReading != null) "Connected" else "Standby",
-                    esp32Status = "Connected",
+                    gpsStatus = if (gpsReading != null) "Backend GPS recorded" else "Vehicle GPS unavailable",
+                    esp32Status = "Recent telemetry",
                     vehicleName = vehicle.name,
                     vehicleNumber = vehicle.vehicleNumber,
                     batteryPercent = vehicle.batteryLevel,
                     hasVehicle = true,
                     hasTelemetry = true,
-                    lastUpdatedText = nowFormatted
+                    lastUpdatedText = reading.timestamp
                 )
             }.onFailure {
                 _uiState.value = _uiState.value.copy(
@@ -123,18 +118,19 @@ class VehicleViewModel(application: Application) : AndroidViewModel(application)
                     batteryPercent = vehicle.batteryLevel,
                     latitude = resolvedLat,
                     longitude = resolvedLon,
-                    vehicleSpeedKmh = gpsReading?.speed ?: 0f,
-                    gpsStatus = if (gpsReading != null) "Connected" else "Waiting GPS",
+                    vehicleSpeedKmh = gpsReading?.speed,
+                    gpsStatus = if (gpsReading != null) "Backend GPS recorded" else "Vehicle GPS unavailable",
                     esp32Status = "Waiting for ESP32",
                     mpuStatus = "Waiting",
                     obstacleStatus = "STANDBY",
                     hasVehicle = true,
                     hasTelemetry = false,
-                    lastUpdatedText = nowFormatted
+                    lastUpdatedText = "No sensor reading"
                 )
             }
         } else {
             _uiState.value = _uiState.value.copy(
+                latitude = null, longitude = null, batteryPercent = null, vehicleSpeedKmh = null,
                 vehicleName = "No vehicle added",
                 vehicleNumber = "",
                 hasVehicle = false,

@@ -82,6 +82,7 @@ class TokenManager(context: Context) {
         val formattedUrl = normalizeServerUrl(url)
 
         if (formattedUrl.isNotEmpty()) {
+            if (formattedUrl != getServerUrl()) com.accidentguard.data.sync.LiveSyncHub.clear()
             prefs.edit()
                 .putString(KEY_SERVER_URL, formattedUrl)
                 .apply()
@@ -136,6 +137,7 @@ class TokenManager(context: Context) {
         phone: String = "",
         userId: Long = 0
     ) {
+        com.accidentguard.data.sync.LiveSyncHub.clear()
         prefs.edit()
             .putString(KEY_JWT_TOKEN, token)
             .putString(KEY_USER_ROLE, "user")
@@ -155,6 +157,7 @@ class TokenManager(context: Context) {
         token: String,
         hospital: Hospital
     ) {
+        com.accidentguard.data.sync.LiveSyncHub.clear()
         prefs.edit()
             .putString(KEY_JWT_TOKEN, token)
             .putString(KEY_USER_ROLE, "hospital")
@@ -164,8 +167,8 @@ class TokenManager(context: Context) {
             .putLong(KEY_USER_ID, hospital.id)
             .putString(KEY_HOSPITAL_CITY, hospital.city)
             .putString(KEY_HOSPITAL_ADDRESS, hospital.address)
-            .putInt(KEY_HOSPITAL_TOTAL_AMB, hospital.totalAmbulances)
-            .putInt(KEY_HOSPITAL_AVAIL_AMB, hospital.availableAmbulances)
+            .remove(KEY_HOSPITAL_TOTAL_AMB)
+            .remove(KEY_HOSPITAL_AVAIL_AMB)
             .putLong(KEY_LAST_LOGIN_TIME, System.currentTimeMillis())
             .apply()
     }
@@ -215,29 +218,18 @@ class TokenManager(context: Context) {
     // --------------------------------------------------
 
     fun getHospitalCity(): String {
-        return prefs.getString(KEY_HOSPITAL_CITY, "Nagpur") ?: "Nagpur"
+        return prefs.getString(KEY_HOSPITAL_CITY, "") ?: ""
     }
 
     fun getHospitalAddress(): String {
         return prefs.getString(KEY_HOSPITAL_ADDRESS, "") ?: ""
     }
 
-    fun getHospitalTotalAmbulances(): Int {
-        return prefs.getInt(KEY_HOSPITAL_TOTAL_AMB, 5)
-    }
-
-    fun getHospitalAvailableAmbulances(): Int {
-        return prefs.getInt(KEY_HOSPITAL_AVAIL_AMB, 5)
-    }
-
-    fun saveHospitalFleet(
-        total: Int,
-        available: Int
-    ) {
-        prefs.edit()
-            .putInt(KEY_HOSPITAL_TOTAL_AMB, total)
-            .putInt(KEY_HOSPITAL_AVAIL_AMB, available)
-            .apply()
+    fun saveHospitalFleet(total: Int?, available: Int?) {
+        prefs.edit().apply {
+            if (total == null) remove(KEY_HOSPITAL_TOTAL_AMB) else putInt(KEY_HOSPITAL_TOTAL_AMB, total)
+            if (available == null) remove(KEY_HOSPITAL_AVAIL_AMB) else putInt(KEY_HOSPITAL_AVAIL_AMB, available)
+        }.apply()
     }
 
     // --------------------------------------------------
@@ -316,6 +308,7 @@ class TokenManager(context: Context) {
      * Clears authentication session data only, preserving user settings.
      */
     fun clear() {
+        com.accidentguard.data.sync.LiveSyncHub.clear()
         prefs.edit()
             .remove(KEY_JWT_TOKEN)
             .remove(KEY_USER_ROLE)
@@ -333,12 +326,14 @@ class TokenManager(context: Context) {
 
     // Legacy method for compatibility if needed
     fun saveToken(token: String) {
+        if (token != getAuthToken()) com.accidentguard.data.sync.LiveSyncHub.clear()
         prefs.edit().putString(KEY_JWT_TOKEN, token).apply()
     }
 
     fun getToken(): String? = getAuthToken()
 
     fun saveRole(role: String) {
+        if (role != getUserRole()) com.accidentguard.data.sync.LiveSyncHub.clear()
         prefs.edit().putString(KEY_USER_ROLE, role).apply()
     }
 

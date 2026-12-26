@@ -188,7 +188,7 @@ fun HospitalProfileScreen(
                         ProfileInfoRow(
                             Icons.Rounded.MyLocation,
                             "GPS Coordinates",
-                            "${profile.latitude}, ${profile.longitude}"
+                            if (profile.latitude.isBlank() || profile.longitude.isBlank()) "Unavailable" else "${profile.latitude}, ${profile.longitude}"
                         )
                     }
                 }
@@ -294,7 +294,7 @@ fun HospitalProfileScreen(
                                 )
                                 isEditing = false
                                 scope.launch {
-                                    snackbarHostState.showSnackbar("Hospital profile updated.")
+                                    snackbarHostState.showSnackbar("Profile updates are unavailable. No changes saved.")
                                 }
                             }
                         },

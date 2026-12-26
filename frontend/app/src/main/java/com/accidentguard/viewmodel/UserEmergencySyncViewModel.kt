@@ -27,8 +27,10 @@ class UserEmergencySyncViewModel(application: Application) : AndroidViewModel(ap
             while (isActive) {
                 val token = tokenManager.getAuthToken()
                 if (!token.isNullOrBlank() && !tokenManager.isHospital()) {
-                    accidentRepository.getAccidentHistory(token).onSuccess { list ->
-                        LiveSyncHub.syncFromBackendUserAccidents(list)
+                    val sequence = LiveSyncHub.beginPoll()
+                    val result = accidentRepository.getAccidentHistory(token)
+                    if (token == tokenManager.getAuthToken() && LiveSyncHub.acceptPoll(sequence, result.exceptionOrNull())) {
+                        result.onSuccess { LiveSyncHub.syncFromBackendUserAccidents(it) }
                     }
                 }
                 delay(4000)

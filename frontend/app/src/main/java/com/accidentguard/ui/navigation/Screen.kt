@@ -18,16 +18,16 @@ sealed class Screen(val route: String) {
     object AddVehicle : Screen("add_vehicle")
     object EmergencyOverview : Screen("emergency_overview")
     object EmergencyTimeline : Screen("emergency_timeline?accidentId={accidentId}") {
-        fun createRoute(accidentId: String = "ACC-2025-0342") = "emergency_timeline?accidentId=$accidentId"
+        fun createRoute(accidentId: String = "") = "emergency_timeline?accidentId=$accidentId"
     }
     object HospitalResponse : Screen("hospital_response?accidentId={accidentId}") {
-        fun createRoute(accidentId: String = "ACC-2025-0342") = "hospital_response?accidentId=$accidentId"
+        fun createRoute(accidentId: String = "") = "hospital_response?accidentId=$accidentId"
     }
     object AmbulanceTracking : Screen("ambulance_tracking?accidentId={accidentId}") {
-        fun createRoute(accidentId: String = "ACC-2025-0342") = "ambulance_tracking?accidentId=$accidentId"
+        fun createRoute(accidentId: String = "") = "ambulance_tracking?accidentId=$accidentId"
     }
     object AdmissionStatus : Screen("admission_status?accidentId={accidentId}") {
-        fun createRoute(accidentId: String = "ACC-2025-0342") = "admission_status?accidentId=$accidentId"
+        fun createRoute(accidentId: String = "") = "admission_status?accidentId=$accidentId"
     }
     object UserProfile : Screen("user_profile")
     object Notifications : Screen("user_notifications")

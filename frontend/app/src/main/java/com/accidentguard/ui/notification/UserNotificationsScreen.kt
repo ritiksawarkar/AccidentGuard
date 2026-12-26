@@ -83,7 +83,7 @@ fun UserNotificationsScreen(
                 else -> UserDangerRed to Icons.Rounded.Sos
             }
             val msg = buildString {
-                append("${item.hospitalName} · Status: $statusClean")
+                append("${item.hospitalName ?: "Hospital unavailable"} · Status: $statusClean")
                 if (!item.ambulanceNumber.isNullOrBlank()) {
                     append(" · Ambulance ${item.ambulanceNumber}")
                 }
@@ -103,19 +103,19 @@ fun UserNotificationsScreen(
         }
 
         accidentState.accidents.forEach { acc ->
-            val syncKey = "sync-ACC-${acc.id}"
-            val alreadyInSync = list.any { it.id == syncKey || it.id == "sync-ACC-LIVE-${acc.id}" }
+            val syncKey = "sync-${acc.id}"
+            val alreadyInSync = list.any { it.id == syncKey }
             if (!alreadyInSync) {
                 list.add(
                     UserNotificationEvent(
                         id = "acc-${acc.id}",
                         title = "Recorded Alert ACC-${acc.id}",
-                        message = "Status: ${acc.status} · Impact: ${acc.impactG}G",
+                        message = "Status: ${acc.status} · Impact: ${acc.impactG?.let { "$it G" } ?: "Unavailable"}",
                         timestamp = "${acc.dateStr}, ${acc.timeStr}",
                         category = "Safety History",
                         accentColor = UserElectricBlue,
                         icon = Icons.Rounded.History,
-                        targetRoute = Screen.EmergencyTimeline.createRoute("ACC-${acc.id}")
+                        targetRoute = Screen.EmergencyTimeline.createRoute(acc.id.toString())
                     )
                 )
             }

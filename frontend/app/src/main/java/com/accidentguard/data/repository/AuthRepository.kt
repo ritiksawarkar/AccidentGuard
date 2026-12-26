@@ -81,7 +81,10 @@ class AuthRepository {
         pass: String,
         address: String,
         city: String,
-        totalAmbulances: Int
+        latitude: Double,
+        longitude: Double,
+        totalAmbulances: Int,
+        availableAmbulances: Int?
     ): Result<HospitalLoginData> = withContext(Dispatchers.IO) {
         try {
             val request = HospitalRegisterRequest(
@@ -91,7 +94,10 @@ class AuthRepository {
                 password = pass,
                 address = address.trim(),
                 city = city.trim(),
-                totalAmbulances = totalAmbulances
+                latitude = latitude,
+                longitude = longitude,
+                totalAmbulances = totalAmbulances,
+                availableAmbulances = availableAmbulances
             )
             val response = api.hospitalRegister(request)
             if (response.isSuccessful && response.body()?.success == true && response.body()?.data != null) {

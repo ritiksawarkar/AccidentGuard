@@ -420,6 +420,7 @@ fun SeverityBadge(severity: EmergencySeverity) {
         EmergencySeverity.HIGH -> EmergencyRedBg to EmergencyRedText
         EmergencySeverity.MEDIUM -> WarningOrangeBg to WarningOrangeText
         EmergencySeverity.LOW -> SuccessGreenBg to SuccessGreenText
+        EmergencySeverity.UNKNOWN -> Color(0xFFE2E8F0) to Color(0xFF475569)
     }
     StatusPillBadge(text = severity.label, backgroundColor = bg, textColor = fg)
 }
@@ -432,7 +433,7 @@ fun EmergencyStatusBadge(status: EmergencyStatus) {
         EmergencyStatus.DISPATCHED -> TealLight to TealAccent
         EmergencyStatus.ADMITTED -> SuccessGreenBg to SuccessGreenText
         EmergencyStatus.REJECTED -> EmergencyRedBg to EmergencyRedText
-        EmergencyStatus.COMPLETED -> Color(0xFFE2E8F0) to Color(0xFF334155)
+        EmergencyStatus.CANCELLED, EmergencyStatus.ASSIGNED_ELSEWHERE, EmergencyStatus.COMPLETED -> Color(0xFFE2E8F0) to Color(0xFF334155)
     }
     StatusPillBadge(text = status.label, backgroundColor = bg, textColor = fg)
 }

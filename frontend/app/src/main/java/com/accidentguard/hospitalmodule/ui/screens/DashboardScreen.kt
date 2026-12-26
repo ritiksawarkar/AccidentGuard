@@ -188,7 +188,7 @@ fun DashboardScreen(
                     scope.launch { drawerState.close() }
                     onOpenEmergencies(null)
                 }
-                DrawerMenuItem("Live Ambulance Tracking", Icons.Rounded.MyLocation, false) {
+                DrawerMenuItem("Ambulance dispatches", Icons.Rounded.MyLocation, false) {
                     scope.launch { drawerState.close() }
                     onNavigateBottomTab("tracking")
                 }
@@ -560,9 +560,7 @@ fun DashboardScreen(
                                     accentColor = DeepNavy,
                                     accentBg = MedicalBlueLight,
                                     onClick = {
-                                        val firstId = uiState.emergencies.firstOrNull()?.id ?: ""
-                                        if (firstId.isNotBlank()) onOpenTimeline(firstId)
-                                        else onOpenEmergencies(null)
+                                        onOpenEmergencies(null)
                                     }
                                 )
                                 HospitalActionCard(

@@ -10,7 +10,7 @@ class GpsLocation(Base):
     vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="CASCADE"), nullable=False, index=True)
     latitude = Column(Float, nullable=False)
     longitude = Column(Float, nullable=False)
-    speed = Column(Float, default=0.0)
+    speed = Column(Float, nullable=True)
     timestamp = Column(DateTime, default=datetime.utcnow, index=True)
 
     # Relationship

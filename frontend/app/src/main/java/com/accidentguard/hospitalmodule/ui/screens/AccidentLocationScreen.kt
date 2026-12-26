@@ -41,7 +41,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.accidentguard.data.sync.LiveSyncHub
 import com.accidentguard.hospitalmodule.models.EmergencyAlert
 import com.accidentguard.hospitalmodule.models.HospitalProfile
 import com.accidentguard.hospitalmodule.theme.DeepNavy
@@ -59,9 +58,12 @@ import com.accidentguard.hospitalmodule.ui.components.HospitalGradientTopBar
 import com.accidentguard.hospitalmodule.ui.components.HospitalOsmMapView
 import com.accidentguard.hospitalmodule.ui.components.HospitalOutlinedButton
 import com.accidentguard.hospitalmodule.ui.components.SeverityBadge
-import org.osmdroid.util.BoundingBox
+import com.accidentguard.ui.components.rememberPlannedRoute
+import com.accidentguard.data.model.RoadPoint
+import com.accidentguard.data.model.RouteQuery
+import androidx.compose.material.icons.rounded.Refresh
 import org.osmdroid.util.GeoPoint
-import org.osmdroid.views.MapView
+import com.accidentguard.ui.components.GestureMapView
 import java.util.Locale
 
 @Composable
@@ -70,29 +72,29 @@ fun AccidentLocationScreen(
     hospitalProfile: HospitalProfile,
     onBack: () -> Unit
 ) {
-    var mapViewRef by remember { mutableStateOf<MapView?>(null) }
+    var mapViewRef by remember { mutableStateOf<GestureMapView?>(null) }
     var showLocationDetails by remember { mutableStateOf(false) }
 
     val hasValidCoords = emergency?.hasValidCoordinates == true
     val emergencyId = emergency?.id ?: "Incident Map"
-    val accLat = emergency?.latitude ?: 0.0
-    val accLon = emergency?.longitude ?: 0.0
-    val hospLat = hospitalProfile.latitude.toDoubleOrNull() ?: 21.1458
-    val hospLon = hospitalProfile.longitude.toDoubleOrNull() ?: 79.0882
+    val accLat = emergency?.latitude
+    val accLon = emergency?.longitude
+    val hospLat = hospitalProfile.latitude.toDoubleOrNull()
+    val hospLon = hospitalProfile.longitude.toDoubleOrNull()
 
-    val liveDistanceKm = remember(accLat, accLon, hospLat, hospLon, hasValidCoords) {
-        if (hasValidCoords) LiveSyncHub.calculateDistanceKm(accLat, accLon, hospLat, hospLon) else 0.0
-    }
-    val liveEtaMin = remember(liveDistanceKm, hasValidCoords) {
-        if (hasValidCoords) LiveSyncHub.estimateEtaMinutes(liveDistanceKm) else 0
-    }
+    var fitRevision by remember(emergencyId) { mutableStateOf(0) }
+    val route = rememberPlannedRoute(RouteQuery(
+        emergency?.backendAccidentId, hospitalProfile.id, true,
+        RoadPoint(hospLat, hospLon), RoadPoint(accLat, accLon),
+        emergency?.status?.name in setOf("PENDING", "DISPATCHED"), profile = emergency?.routeProfile
+    ))
 
     Scaffold(
         containerColor = HealthcareBackground,
         topBar = {
             HospitalGradientTopBar(
                 title = "Accident Location",
-                subtitle = "Live OpenStreetMap Route",
+                subtitle = "Planned road route · Hospital to incident",
                 onNavigationClick = onBack
             )
         }
@@ -114,12 +116,10 @@ fun AccidentLocationScreen(
             return@Scaffold
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
+        Column(Modifier.fillMaxSize().padding(innerPadding)) {
+        Box(Modifier.fillMaxWidth().weight(1f)) {
             HospitalOsmMapView(
+                incidentId = emergencyId,
                 accidentLat = accLat,
                 accidentLon = accLon,
                 accidentTitle = "Accident Site ($emergencyId)",
@@ -127,18 +127,16 @@ fun AccidentLocationScreen(
                 hospitalLat = hospLat,
                 hospitalLon = hospLon,
                 hospitalTitle = hospitalProfile.name,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = 136.dp),
-                showRoute = true,
-                interactive = true,
+                modifier = Modifier.fillMaxSize(),
+                road = route.state.points, provider = route.state.provider,
+                fitRevision = fitRevision,
                 onMapReady = { map -> mapViewRef = map }
             )
 
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 188.dp),
+                    .padding(end = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
@@ -147,11 +145,21 @@ fun AccidentLocationScreen(
                     shadowElevation = 6.dp
                 ) {
                     Column {
-                        IconButton(onClick = { mapViewRef?.controller?.zoomIn() }) {
+                        IconButton(onClick = {
+                            mapViewRef?.apply {
+                                camera.exploring = true
+                                controller.zoomIn()
+                            }
+                        }) {
                             Icon(Icons.Rounded.Add, contentDescription = "Zoom in", tint = DeepNavy)
                         }
                         HorizontalDivider(color = DividerColor, modifier = Modifier.width(42.dp))
-                        IconButton(onClick = { mapViewRef?.controller?.zoomOut() }) {
+                        IconButton(onClick = {
+                            mapViewRef?.apply {
+                                camera.exploring = true
+                                controller.zoomOut()
+                            }
+                        }) {
                             Icon(Icons.Rounded.Remove, contentDescription = "Zoom out", tint = DeepNavy)
                         }
                     }
@@ -163,18 +171,17 @@ fun AccidentLocationScreen(
                     shadowElevation = 6.dp
                 ) {
                     Column {
-                        IconButton(onClick = {
-                            val box = BoundingBox.fromGeoPoints(
-                                listOf(GeoPoint(accLat, accLon), GeoPoint(hospLat, hospLon))
-                            )
-                            mapViewRef?.zoomToBoundingBox(box, true, 120)
-                        }) {
+                        IconButton(onClick = { fitRevision++ }) {
                             Icon(Icons.Rounded.FitScreen, contentDescription = "Fit Route", tint = MedicalBlue)
                         }
                         HorizontalDivider(color = DividerColor, modifier = Modifier.width(42.dp))
                         IconButton(onClick = {
-                            mapViewRef?.controller?.animateTo(GeoPoint(accLat, accLon))
-                            mapViewRef?.controller?.setZoom(16.0)
+                            if (accLat != null && accLon != null) mapViewRef?.apply {
+                                camera.exploring = true
+                                controller.stopAnimation(false)
+                                controller.setZoom(16.0)
+                                controller.setCenter(GeoPoint(accLat, accLon))
+                            }
                         }) {
                             Icon(Icons.Rounded.MyLocation, contentDescription = "Center on Accident", tint = EmergencyRed)
                         }
@@ -182,9 +189,9 @@ fun AccidentLocationScreen(
                 }
             }
 
+        }
             HospitalCard(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(14.dp)
             ) {
@@ -203,11 +210,14 @@ fun AccidentLocationScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Distance: $liveDistanceKm km  •  Est. ETA: $liveEtaMin min",
+                                text = route.state.summary,
                                 fontSize = 14.sp,
                                 color = TextSecondary,
                                 fontWeight = FontWeight.Medium
                             )
+                        }
+                        IconButton(onClick = route.refresh) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh route", tint = MedicalBlue)
                         }
                         if (emergency != null) {
                             SeverityBadge(severity = emergency.severity)
@@ -233,7 +243,7 @@ fun AccidentLocationScreen(
             containerColor = White,
             title = {
                 Text(
-                    text = "Live GPS & Route Details",
+                    text = "Recorded locations",
                     fontWeight = FontWeight.Bold,
                     color = DeepNavy
                 )
@@ -244,21 +254,21 @@ fun AccidentLocationScreen(
                         icon = Icons.Rounded.LocationOn,
                         iconTint = EmergencyRed,
                         title = "Accident Site",
-                        detail = "${emergency.location}\nGPS: ${String.format(Locale.US, "%.5f, %.5f", accLat, accLon)}"
+                        detail = "${emergency.location}\nGPS: ${if (accLat != null && accLon != null) String.format(Locale.US, "%.5f, %.5f", accLat, accLon) else "Unavailable"}"
                     )
                     HorizontalDivider(color = DividerColor)
                     LocationInfoRow(
                         icon = Icons.Rounded.LocalHospital,
                         iconTint = MedicalBlue,
                         title = hospitalProfile.name,
-                        detail = "${hospitalProfile.address.ifBlank { hospitalProfile.city }}\nGPS: ${String.format(Locale.US, "%.5f, %.5f", hospLat, hospLon)}"
+                        detail = "${hospitalProfile.address.ifBlank { hospitalProfile.city }}\nGPS: ${if (hospLat != null && hospLon != null) String.format(Locale.US, "%.5f, %.5f", hospLat, hospLon) else "Unavailable"}"
                     )
                     HorizontalDivider(color = DividerColor)
                     LocationInfoRow(
                         icon = Icons.Rounded.DirectionsCar,
                         iconTint = MedicalBlue,
                         title = "Route Estimate",
-                        detail = "Direct Distance: $liveDistanceKm km • Est. Arrival: $liveEtaMin min"
+                        detail = route.state.summary
                     )
                 }
             },

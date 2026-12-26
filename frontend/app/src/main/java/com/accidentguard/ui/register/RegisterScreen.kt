@@ -63,9 +63,12 @@ fun RegisterScreen(
     var hospitalName by remember { mutableStateOf<String>("") }
     var hospitalEmail by remember { mutableStateOf<String>("") }
     var hospitalPhone by remember { mutableStateOf<String>("") }
-    var hospitalCity by remember { mutableStateOf<String>("Nagpur") }
+    var hospitalCity by remember { mutableStateOf<String>("") }
     var hospitalAddress by remember { mutableStateOf<String>("") }
-    var hospitalAmbulances by remember { mutableStateOf<String>("5") }
+    var hospitalLatitude by remember { mutableStateOf<String>("") }
+    var hospitalLongitude by remember { mutableStateOf<String>("") }
+    var availableNow by remember { mutableStateOf("") }
+    var hospitalAmbulances by remember { mutableStateOf<String>("") }
     var hospitalPassword by remember { mutableStateOf<String>("") }
     var hospitalConfirmPassword by remember { mutableStateOf<String>("") }
     var hospitalTermsAccepted by remember { mutableStateOf<Boolean>(false) }
@@ -213,7 +216,7 @@ fun RegisterScreen(
                     OutlinedTextField(
                         value = hospitalAmbulances,
                         onValueChange = { input -> hospitalAmbulances = input },
-                        label = { Text("Ambulances") },
+                        label = { Text("Total ambulances") },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -221,7 +224,18 @@ fun RegisterScreen(
                     )
                 }
 
+                OutlinedTextField(
+                    value = availableNow,
+                    onValueChange = { availableNow = it },
+                    label = { Text("Available ambulances (optional)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
                 CustomOutlinedTextField(value = hospitalAddress, onValueChange = { input -> hospitalAddress = input }, label = "Street Address", leadingIcon = Icons.Default.LocationOn, tintColor = hospTint)
+                CustomOutlinedTextField(value = hospitalLatitude, onValueChange = { hospitalLatitude = it }, label = "Latitude", leadingIcon = Icons.Default.LocationOn, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), tintColor = hospTint)
+                CustomOutlinedTextField(value = hospitalLongitude, onValueChange = { hospitalLongitude = it }, label = "Longitude", leadingIcon = Icons.Default.LocationOn, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), tintColor = hospTint)
                 CustomOutlinedTextField(value = hospitalPassword, onValueChange = { input -> hospitalPassword = input }, label = "Password", leadingIcon = Icons.Default.Lock, isPassword = true, tintColor = hospTint)
                 CustomOutlinedTextField(value = hospitalConfirmPassword, onValueChange = { input -> hospitalConfirmPassword = input }, label = "Confirm Password", leadingIcon = Icons.Default.Lock, isPassword = true, tintColor = hospTint)
 
@@ -233,8 +247,17 @@ fun RegisterScreen(
                 Spacer(modifier = Modifier.height(16.dp))
                 Button(
                     onClick = {
-                        val ambNum = hospitalAmbulances.toIntOrNull() ?: 5
-                        viewModel.registerHospital(hospitalName, hospitalEmail, hospitalPhone, hospitalAddress, hospitalCity, ambNum, hospitalPassword, hospitalConfirmPassword, hospitalTermsAccepted)
+                        val ambNum = hospitalAmbulances.toIntOrNull() ?: -1
+                        val latitude = hospitalLatitude.toDoubleOrNull()
+                        val longitude = hospitalLongitude.toDoubleOrNull()
+                        val available = availableNow.toIntOrNull()
+                        if (availableNow.isNotBlank() && (available == null || available !in 0..ambNum)) {
+                            Toast.makeText(context, "Availability must be between zero and the fleet total", Toast.LENGTH_LONG).show()
+                        } else if (latitude == null || longitude == null || ambNum < 0) {
+                            Toast.makeText(context, "Enter actual hospital coordinates and fleet count", Toast.LENGTH_LONG).show()
+                        } else {
+                            viewModel.registerHospital(hospitalName, hospitalEmail, hospitalPhone, hospitalAddress, hospitalCity, latitude, longitude, ambNum, available, hospitalPassword, hospitalConfirmPassword, hospitalTermsAccepted)
+                        }
                     },
                     enabled = !isLoading,
                     modifier = Modifier.fillMaxWidth().height(50.dp),

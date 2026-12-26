@@ -5,6 +5,18 @@ import retrofit2.Response
 import retrofit2.http.*
 
 interface ApiService {
+    @GET("api/accidents/{id}/route")
+    suspend fun incidentRoute(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long, @Query("refresh") refresh: Boolean
+    ): Response<ApiResponse<RoutePayload>>
+
+    @GET("api/hospitals/accidents/{id}/route")
+    suspend fun hospitalRoute(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long, @Query("refresh") refresh: Boolean
+    ): Response<ApiResponse<RoutePayload>>
+
 
     // Auth (User)
     @POST("api/auth/register")

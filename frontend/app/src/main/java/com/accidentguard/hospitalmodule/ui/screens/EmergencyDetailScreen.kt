@@ -135,8 +135,8 @@ fun EmergencyDetailScreen(
             return@Scaffold
         }
 
-        val hospLat = hospitalProfile.latitude.toDoubleOrNull() ?: 21.1458
-        val hospLon = hospitalProfile.longitude.toDoubleOrNull() ?: 79.0882
+        val hospLat = hospitalProfile.latitude.toDoubleOrNull()
+        val hospLon = hospitalProfile.longitude.toDoubleOrNull()
 
         Column(
             modifier = Modifier
@@ -272,6 +272,7 @@ fun EmergencyDetailScreen(
                         .height(180.dp)
                 ) {
                     HospitalOsmMapView(
+                        incidentId = emergency.id,
                         accidentLat = emergency.latitude,
                         accidentLon = emergency.longitude,
                         accidentTitle = emergency.id,
@@ -279,9 +280,7 @@ fun EmergencyDetailScreen(
                         hospitalLat = hospLat,
                         hospitalLon = hospLon,
                         hospitalTitle = hospitalProfile.name,
-                        modifier = Modifier.fillMaxSize(),
-                        showRoute = false,
-                        interactive = false
+                        modifier = Modifier.fillMaxSize()
                     )
 
                     Button(
@@ -344,19 +343,20 @@ fun EmergencyDetailScreen(
                     icon = Icons.Rounded.Group,
                     iconColor = MedicalBlue,
                     label = "Impact Force",
-                    value = "${emergency.impactG}G"
+                    value = emergency.impactG?.let { "$it G" } ?: "Unavailable"
                 )
                 DetailMetricTile(
                     modifier = Modifier.weight(1f),
                     icon = Icons.Rounded.DirectionsCar,
                     iconColor = DeepNavy,
-                    label = "Distance",
-                    value = if (emergency.distanceKm > 0) "${emergency.distanceKm} km" else "--"
+                    label = "Straight-line distance",
+                    value = emergency.distanceKm?.let { "$it km" } ?: "Unavailable"
                 )
                 val sevColor = when (emergency.severity) {
                     EmergencySeverity.CRITICAL, EmergencySeverity.HIGH -> EmergencyRed
                     EmergencySeverity.MEDIUM -> WarningOrange
                     EmergencySeverity.LOW -> SuccessGreen
+                    EmergencySeverity.UNKNOWN -> TextSecondary
                 }
                 DetailMetricTile(
                     modifier = Modifier.weight(1f),
@@ -408,13 +408,8 @@ fun EmergencyDetailScreen(
                             modifier = Modifier.weight(1f)
                         )
                         PurpleGradientButton(
-                            text = "Accept Case",
-                            onClick = {
-                                onAccept(emergency.id)
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Emergency ${emergency.id} accepted.")
-                                }
-                            },
+                            text = "Dispatch",
+                            onClick = { onDispatchAmbulance(emergency.id) },
                             leadingIcon = Icons.Rounded.Check,
                             modifier = Modifier.weight(1f)
                         )
@@ -438,7 +433,7 @@ fun EmergencyDetailScreen(
 
                 EmergencyStatus.DISPATCHED -> {
                     PurpleGradientButton(
-                        text = "Track Live Ambulance",
+                        text = "View dispatch",
                         onClick = { onTrackDispatch(emergency.id) },
                         leadingIcon = Icons.Rounded.MyLocation,
                         modifier = Modifier.fillMaxWidth()
@@ -460,6 +455,7 @@ fun EmergencyDetailScreen(
                     )
                 }
 
+                EmergencyStatus.CANCELLED, EmergencyStatus.ASSIGNED_ELSEWHERE -> Text(emergency.status.label)
                 EmergencyStatus.REJECTED -> {
                     HospitalOutlinedButton(
                         text = "Back to Emergencies",

@@ -33,7 +33,7 @@ class CallOrchestrationService:
         accident = (
             db.query(Accident)
             .filter(Accident.id == accident_id)
-            .first()
+            .populate_existing().with_for_update().first()
         )
 
         if not accident or accident.status == "cancelled":
@@ -74,15 +74,17 @@ class CallOrchestrationService:
         )
 
         eligible_participants = []
+        seen = {victim.id}
 
         for contact in accepted_contacts:
             contact_user = (
                 db.query(User)
-                .filter(User.id == contact.contact_user_id)
+                .filter(User.id == contact.contact_user_id, User.is_active.is_(True))
                 .first()
             )
 
-            if contact_user and contact_user.fcm_token:
+            if contact_user and contact_user.id not in seen and contact_user.fcm_token:
+                seen.add(contact_user.id)
                 eligible_participants.append(contact_user)
 
         # 5. Create session
@@ -118,6 +120,7 @@ class CallOrchestrationService:
             )
 
             session.status = "ALL_CONTACTS_UNREACHABLE"
+            session.ended_at = datetime.utcnow()
             session.failure_reason = (
                 "No emergency contacts with active FCM tokens found."
             )
@@ -142,15 +145,16 @@ class CallOrchestrationService:
                 (participant, contact_user)
             )
 
-        db.commit()
-        db.refresh(session)
-
-        # 9. Start ringing state
+        # Publish participants and ringing together while holding the accident lock.
+        # A concurrent cancellation must never be overwritten by a later start.
         session.status = "RINGING"
         db.commit()
 
-        # 10. Send simultaneous invitations
+        accepted_count = 0
         for participant, contact_user in participants_created:
+            db.refresh(session)
+            if session.status != "RINGING":
+                return session
 
             success = NotificationService.send_fcm_notification(
                 token=contact_user.fcm_token,
@@ -169,10 +173,19 @@ class CallOrchestrationService:
                 db=db
             )
 
-            if not success:
-                participant.status = "UNREACHABLE"
+            if success:
+                accepted_count += 1
+            else:
+                db.query(CallParticipant).filter_by(id=participant.id, status="RINGING").update(
+                    {"status": "UNREACHABLE"}
+                )
                 db.commit()
 
+        if not accepted_count:
+            db.query(EmergencyCallSession).filter_by(id=session.id, status="RINGING").update(
+                {"status": "ALL_CONTACTS_UNREACHABLE", "ended_at": datetime.utcnow()}
+            )
+            db.commit()
         return session
 
     # ---------------------------------------------------------
@@ -232,6 +245,7 @@ class CallOrchestrationService:
                 )
 
         if session.status in [
+            "ALL_CONTACTS_UNREACHABLE",
             "ENDED",
             "CANCELLED",
             "EXPIRED",
@@ -508,6 +522,7 @@ class CallOrchestrationService:
         )
 
         if not session or session.status in [
+            "ALL_CONTACTS_UNREACHABLE",
             "ENDED",
             "CANCELLED",
             "FAILED",

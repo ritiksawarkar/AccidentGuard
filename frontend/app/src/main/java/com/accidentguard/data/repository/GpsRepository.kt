@@ -17,16 +17,7 @@ class GpsRepository {
                 Result.failure(Exception("Failed to fetch location"))
             }
         } catch (e: Exception) {
-            // Provide fallback demo GPS location
-            val demoLocation = GpsLocation(
-                id = 1L,
-                vehicleId = vehicleId,
-                latitude = 21.1458,
-                longitude = 79.0882,
-                speed = 42.0f,
-                timestamp = "10 seconds ago"
-            )
-            Result.success(demoLocation)
+            Result.failure(e)
         }
     }
 }

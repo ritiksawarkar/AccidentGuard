@@ -1,6 +1,6 @@
 package com.accidentguard.ui.location
 
-import android.content.Context
+import com.accidentguard.ui.components.rememberGestureMapView
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
@@ -17,14 +17,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavController
 import com.accidentguard.R
 import com.accidentguard.ui.components.MonitoringStatusIndicator
@@ -33,11 +30,8 @@ import com.accidentguard.ui.components.UserTopBar
 import com.accidentguard.ui.navigation.Screen
 import com.accidentguard.ui.theme.*
 import com.accidentguard.viewmodel.LocationViewModel
-import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
-import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import java.util.Locale
 
@@ -48,60 +42,48 @@ fun LiveLocationScreen(
 ) {
     val colors = LocalUserColors.current
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.uiState.collectAsState()
+    val mapView = rememberGestureMapView()
 
-    LaunchedEffect(Unit) {
-        Configuration.getInstance().load(context, context.getSharedPreferences("osmdroid", Context.MODE_PRIVATE))
-        Configuration.getInstance().userAgentValue = context.packageName
-    }
-
-    val mapView = remember { MapView(context) }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                else -> {}
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            mapView.onDetach()
-        }
-    }
-
-    val hasGpsReady = state.isGpsEnabled && state.hasPermission
-    val currentGeoPoint = GeoPoint(state.latitude, state.longitude)
+    val hasGpsReady = state.isGpsEnabled && state.hasPermission && state.latitude != null && state.longitude != null
+    val currentLatitude = state.latitude
+    val currentLongitude = state.longitude
+    val currentGeoPoint = if (currentLatitude != null && currentLongitude != null) {
+        GeoPoint(currentLatitude, currentLongitude)
+    } else null
 
     fun fitAllMarkers() {
         val points = mutableListOf<GeoPoint>()
-        points.add(currentGeoPoint)
-        state.accidents.forEach { points.add(GeoPoint(it.latitude, it.longitude)) }
-        state.hospitals.forEach { points.add(GeoPoint(it.latitude, it.longitude)) }
-        state.emergencyAlerts.forEach { points.add(GeoPoint(it.latitude, it.longitude)) }
+        currentGeoPoint?.let(points::add)
+        state.accidents.forEach { accident ->
+            if (accident.latitude != null && accident.longitude != null) points.add(GeoPoint(accident.latitude, accident.longitude))
+        }
+        state.hospitals.forEach { hospital ->
+            if (hospital.latitude != null && hospital.longitude != null) points.add(GeoPoint(hospital.latitude, hospital.longitude))
+        }
+        state.emergencyAlerts.forEach { alert ->
+            if (alert.latitude != null && alert.longitude != null) points.add(GeoPoint(alert.latitude, alert.longitude))
+        }
 
         if (points.size > 1) {
             val box = BoundingBox.fromGeoPoints(points)
             mapView.zoomToBoundingBox(box, true, 140)
-        } else {
-            mapView.controller.animateTo(currentGeoPoint)
+        } else if (points.isNotEmpty()) {
+            mapView.controller.animateTo(points.first())
             mapView.controller.setZoom(16.5)
         }
     }
 
     var initialFitPerformed by remember { mutableStateOf(false) }
     LaunchedEffect(state.accidents, state.hospitals) {
-        if (!initialFitPerformed && (state.accidents.isNotEmpty() || state.hospitals.isNotEmpty())) {
+        if (!mapView.camera.exploring && !initialFitPerformed && (state.accidents.isNotEmpty() || state.hospitals.isNotEmpty())) {
             fitAllMarkers()
             initialFitPerformed = true
         }
     }
 
     LaunchedEffect(state.latitude, state.longitude) {
-        if (state.isTrackingActive && !state.isLoading) {
+        if (!mapView.camera.exploring && state.isTrackingActive && !state.isLoading && currentGeoPoint != null) {
             mapView.controller.animateTo(currentGeoPoint)
         }
     }
@@ -138,52 +120,58 @@ fun LiveLocationScreen(
             AndroidView(
                 factory = {
                     mapView.apply {
-                        setTileSource(TileSourceFactory.MAPNIK)
-                        setMultiTouchControls(true)
                         controller.setZoom(15.0)
-                        controller.setCenter(currentGeoPoint)
+                        currentGeoPoint?.let(controller::setCenter)
                     }
                 },
                 update = { view ->
                     view.overlays.clear()
 
-                    val userMarker = Marker(view).apply {
-                        position = currentGeoPoint
-                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                        title = "Your Vehicle Location"
-                        snippet = if (hasGpsReady) "GPS Active (${state.accuracy.toInt()}m)" else "Last Known Location"
-                        icon = ContextCompat.getDrawable(context, R.drawable.ic_user_location)
+                    currentGeoPoint?.let { userPoint ->
+                        val userMarker = Marker(view).apply {
+                            position = userPoint
+                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                            title = "Your Vehicle Location"
+                            snippet = if (hasGpsReady) "Phone GPS" else "Device GPS"
+                            icon = ContextCompat.getDrawable(context, R.drawable.ic_user_location)
+                        }
+                        view.overlays.add(userMarker)
                     }
-                    view.overlays.add(userMarker)
 
                     state.accidents.forEach { accident ->
+                        val latitude = accident.latitude ?: return@forEach
+                        val longitude = accident.longitude ?: return@forEach
                         val accidentMarker = Marker(view).apply {
-                            position = GeoPoint(accident.latitude, accident.longitude)
+                            position = GeoPoint(latitude, longitude)
                             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
                             title = "Accident Reported"
-                            snippet = "Impact: ${accident.impactG}G at ${accident.timeStr}"
+                            snippet = "Impact: ${accident.impactG?.let { "$it G" } ?: "Unavailable"} at ${accident.timeStr}"
                             icon = ContextCompat.getDrawable(context, R.drawable.ic_accident)
                         }
                         view.overlays.add(accidentMarker)
                     }
 
                     state.emergencyAlerts.forEach { alert ->
+                        val latitude = alert.latitude ?: return@forEach
+                        val longitude = alert.longitude ?: return@forEach
                         val alertMarker = Marker(view).apply {
-                            position = GeoPoint(alert.latitude, alert.longitude)
+                            position = GeoPoint(latitude, longitude)
                             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
                             title = "EMERGENCY: ${alert.status}"
-                            snippet = "Driver: ${alert.victim.userName} (${alert.damageSeverity})"
+                            snippet = "${alert.victim.userName ?: "Victim unavailable"} (${alert.damageSeverity})"
                             icon = ContextCompat.getDrawable(context, R.drawable.ic_emergency)
                         }
                         view.overlays.add(alertMarker)
                     }
 
                     state.hospitals.forEach { hospital ->
+                        val latitude = hospital.latitude ?: return@forEach
+                        val longitude = hospital.longitude ?: return@forEach
                         val hospMarker = Marker(view).apply {
-                            position = GeoPoint(hospital.latitude, hospital.longitude)
+                            position = GeoPoint(latitude, longitude)
                             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
                             title = hospital.name
-                            snippet = "${hospital.address}\nAmbulances: ${hospital.availableAmbulances}/${hospital.totalAmbulances}"
+                            snippet = "${hospital.address}\nAmbulances: ${hospital.availableAmbulances ?: "Unavailable"}/${hospital.totalAmbulances ?: "Unavailable"}"
                             icon = ContextCompat.getDrawable(context, R.drawable.ic_hospital)
                         }
                         view.overlays.add(hospMarker)
@@ -326,7 +314,10 @@ fun LiveLocationScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SmallFloatingActionButton(
-                        onClick = { fitAllMarkers() },
+                        onClick = {
+                            mapView.camera.exploring = true
+                            fitAllMarkers()
+                        },
                         containerColor = colors.cardSurface,
                         contentColor = UserElectricBlue,
                         shape = CircleShape
@@ -336,8 +327,12 @@ fun LiveLocationScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     FloatingActionButton(
                         onClick = {
-                            mapView.controller.animateTo(currentGeoPoint)
-                            mapView.controller.setZoom(17.0)
+                            currentGeoPoint?.let {
+                                mapView.camera.exploring = false
+                                mapView.controller.stopAnimation(false)
+                                mapView.controller.setZoom(17.0)
+                                mapView.controller.setCenter(it)
+                            }
                         },
                         containerColor = UserElectricBlue,
                         contentColor = Color.White,
@@ -369,7 +364,7 @@ fun LiveLocationScreen(
                                     letterSpacing = 0.6.sp
                                 )
                                 Text(
-                                    text = if (hasGpsReady || state.latitude != 0.0) {
+                                    text = if (state.latitude != null && state.longitude != null) {
                                         String.format(Locale.US, "%.5f°, %.5f°", state.latitude, state.longitude)
                                     } else {
                                         "Unavailable"
@@ -388,7 +383,7 @@ fun LiveLocationScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = if (hasGpsReady) "${state.accuracy.toInt()} m" else "--",
+                                    text = state.accuracy?.let { "${it.toInt()} m" } ?: "Unavailable",
                                     color = UserTeal,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.ExtraBold
@@ -422,7 +417,10 @@ fun LiveLocationScreen(
 
                             Button(
                                 onClick = {
-                                    if (state.isTrackingActive) viewModel.stopTracking() else viewModel.startTracking()
+                                    if (state.isTrackingActive) viewModel.stopTracking() else {
+                                        mapView.camera.exploring = false
+                                        viewModel.startTracking()
+                                    }
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(

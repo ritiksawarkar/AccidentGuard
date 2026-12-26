@@ -9,7 +9,7 @@ data class Vehicle(
     @SerializedName("vehicle_number") val vehicleNumber: String,
     @SerializedName("device_id") val deviceId: String?,
     @SerializedName("status") val status: String,
-    @SerializedName("battery_level") val batteryLevel: Int,
+    @SerializedName("battery_level") val batteryLevel: Int?,
     @SerializedName("is_active") val isActive: Boolean
 )
 

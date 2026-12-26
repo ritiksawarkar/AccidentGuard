@@ -1,6 +1,7 @@
 ﻿package com.accidentguard.hospitalmodule.models
 
 enum class EmergencySeverity(val label: String, val priorityWeight: Int) {
+    UNKNOWN("Unrated", 0),
     CRITICAL("Critical", 4),
     HIGH("High", 3),
     MEDIUM("Medium", 2),
@@ -13,25 +14,28 @@ enum class EmergencyStatus(val label: String) {
     DISPATCHED("Dispatched"),
     ADMITTED("Admitted"),
     REJECTED("Rejected"),
+    CANCELLED("Cancelled"),
+    ASSIGNED_ELSEWHERE("Assigned elsewhere"),
     COMPLETED("Completed")
 }
 
 data class EmergencyAlert(
+    val routeProfile: String? = null,
     val id: String,
     val dateTime: String,
     val location: String,
     val landmark: String,
     val description: String,
-    val victimsCount: Int,
-    val vehiclesCount: Int,
+    val victimsCount: Int?,
+    val vehiclesCount: Int?,
     val severity: EmergencySeverity,
     val status: EmergencyStatus,
     val timeAgo: String,
-    val latitude: Double,
-    val longitude: Double,
-    val distanceKm: Double,
-    val etaMinutes: Int,
-    val impactG: Double = 0.0,
+    val latitude: Double?,
+    val longitude: Double?,
+    val distanceKm: Double?,
+    val etaMinutes: Int?,
+    val impactG: Double? = null,
     val mapsUrl: String? = null,
     val rejectionReason: String? = null,
     val rejectionRemarks: String? = null,
@@ -52,7 +56,7 @@ data class EmergencyAlert(
     val vehicleNumber: String? = null
 ) {
     val hasValidCoordinates: Boolean
-        get() = latitude != 0.0 || longitude != 0.0
+        get() = latitude != null && longitude != null && latitude in -90.0..90.0 && longitude in -180.0..180.0
 }
 
 enum class AmbulanceStatus(val label: String) {
@@ -86,18 +90,19 @@ enum class DispatchStep(val label: String, val order: Int) {
 }
 
 data class DispatchRecord(
+    val routeProfile: String? = null,
     val emergencyId: String,
     val backendAlertId: Long? = null,
-    val ambulanceId: String,
-    val ambulanceReg: String,
-    val driverName: String,
-    val driverPhone: String,
+    val ambulanceId: String?,
+    val ambulanceReg: String?,
+    val driverName: String?,
+    val driverPhone: String?,
     val currentStep: DispatchStep,
     val stepTimestamps: Map<DispatchStep, String>,
     val etaMinutes: Int?,
     val distanceKm: Double?,
-    val accidentLat: Double,
-    val accidentLon: Double,
+    val accidentLat: Double?,
+    val accidentLon: Double?,
     val lastUpdatedLabel: String
 )
 
@@ -128,6 +133,7 @@ data class HospitalActivityEvent(
 )
 
 enum class AdmissionPriority(val label: String) {
+    UNKNOWN("Unavailable"),
     CRITICAL("Critical / ICU"),
     URGENT("Urgent Trauma"),
     STANDARD("Standard Observation")
@@ -162,8 +168,8 @@ data class HospitalProfile(
     val phone: String,
     val address: String,
     val city: String,
-    val latitude: String,
-    val longitude: String,
-    val totalAmbulances: Int = 5,
-    val availableAmbulances: Int = 5
+    val latitude: String = "",
+    val longitude: String = "",
+    val totalAmbulances: Int? = null,
+    val availableAmbulances: Int? = null
 )

@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -65,21 +66,6 @@ fun HospitalModuleRoot(
     HospitalModuleTheme {
         val hospitalViewModel: HospitalViewModel = viewModel()
         val uiState by hospitalViewModel.uiState.collectAsState()
-
-        LaunchedEffect(hospitalName, hospitalEmail, hospitalPhone, hospitalCity, hospitalAddress) {
-            if (hospitalName.isNotBlank()) {
-                val base = uiState.hospitalProfile
-                hospitalViewModel.updateHospitalProfile(
-                    base.copy(
-                        name = hospitalName,
-                        email = hospitalEmail.ifBlank { base.email },
-                        phone = hospitalPhone.ifBlank { base.phone },
-                        city = hospitalCity.ifBlank { base.city },
-                        address = hospitalAddress.ifBlank { base.address }
-                    )
-                )
-            }
-        }
 
         HospitalNavGraph(
             viewModel = hospitalViewModel,
@@ -200,7 +186,7 @@ fun HospitalNavGraph(
                     when (notif.type) {
                         NotificationType.PATIENT_ADMITTED -> navController.navigate(HospitalRoutes.ADMISSIONS)
                         NotificationType.AMBULANCE_DISPATCHED -> {
-                            val id = notif.targetEmergencyId ?: viewModel.getLatestActiveDispatch()?.emergencyId
+                            val id = notif.targetEmergencyId
                             if (id != null) {
                                 navController.navigate("${HospitalRoutes.DISPATCH_TRACKING}/$id")
                             } else {
@@ -322,17 +308,19 @@ fun HospitalNavGraph(
         ) { entry ->
             val emergencyId = entry.arguments?.getString("emergencyId") ?: ""
             val emergency = uiState.emergencies.find { it.id == emergencyId }
-            DispatchAmbulanceScreen(
-                emergency = emergency,
-                ambulances = uiState.ambulances,
-                isActionLoading = uiState.isActionLoading,
-                onBack = { navController.popBackStack() },
-                onDispatch = { id, ambulanceId, onDone ->
-                    viewModel.dispatchAmbulance(id, ambulanceId, onResult = onDone)
-                },
-                onDispatchSuccessNavigate = { id ->
-                    navController.navigate("${HospitalRoutes.DISPATCH_TRACKING}/$id") {
-                        popUpTo("${HospitalRoutes.DISPATCH_AMBULANCE}/$id") { inclusive = true }
+            var failure by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+            com.accidentguard.ui.hospital.CustomDispatchAmbulanceDialog(
+                victimName = emergency?.victimName,
+                error = failure ?: if (emergency == null) "Requested incident unavailable" else null,
+                busy = uiState.isActionLoading || emergency == null,
+                onDismiss = { navController.popBackStack() },
+                onConfirm = { number, driver, phone, eta, notes ->
+                    viewModel.dispatchAmbulance(emergencyId, number, driver, phone, eta, notes) { result ->
+                        result.onSuccess {
+                            navController.navigate("${HospitalRoutes.DISPATCH_TRACKING}/$emergencyId") {
+                                popUpTo("${HospitalRoutes.DISPATCH_AMBULANCE}/$emergencyId") { inclusive = true }
+                            }
+                        }.onFailure { failure = it.message ?: "Dispatch unconfirmed" }
                     }
                 }
             )
@@ -362,7 +350,7 @@ fun HospitalNavGraph(
             arguments = listOf(navArgument("emergencyId") { type = NavType.StringType })
         ) { entry ->
             val emergencyId = entry.arguments?.getString("emergencyId") ?: ""
-            val dispatchRecord = uiState.dispatches[emergencyId] ?: viewModel.getLatestActiveDispatch()
+            val dispatchRecord = uiState.dispatches[emergencyId]
             DispatchTrackingScreen(
                 dispatchRecord = dispatchRecord,
                 hospitalProfile = uiState.hospitalProfile,

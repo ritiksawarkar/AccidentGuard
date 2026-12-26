@@ -11,7 +11,7 @@ class SensorReading(Base):
     obstacle_distance = Column(Float, nullable=False)  # in cm
     acceleration_g = Column(Float, nullable=False)     # in g
     gyroscope_rad_s = Column(Float, nullable=False)   # in rad/s
-    status = Column(String(30), nullable=False, default="SAFE")
+    status = Column(String(30), nullable=False)
     timestamp = Column(DateTime, default=datetime.utcnow, index=True)
 
     # Relationship

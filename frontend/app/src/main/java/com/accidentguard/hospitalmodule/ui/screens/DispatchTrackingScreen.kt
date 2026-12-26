@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.LocationOff
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Timeline
+import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,6 +73,9 @@ import com.accidentguard.hospitalmodule.ui.components.HospitalOutlinedButton
 import com.accidentguard.hospitalmodule.ui.components.PurpleGradientButton
 import com.accidentguard.hospitalmodule.ui.components.StatusPillBadge
 import kotlinx.coroutines.launch
+import com.accidentguard.data.model.RoadPoint
+import com.accidentguard.data.model.RouteQuery
+import com.accidentguard.ui.components.rememberPlannedRoute
 
 @Composable
 fun DispatchTrackingScreen(
@@ -92,20 +96,27 @@ fun DispatchTrackingScreen(
     val scope = rememberCoroutineScope()
     var showStepDialog by remember { mutableStateOf(false) }
 
-    val hospLat = hospitalProfile.latitude.toDoubleOrNull() ?: 21.1458
-    val hospLon = hospitalProfile.longitude.toDoubleOrNull() ?: 79.0882
+    val hospLat = hospitalProfile.latitude.toDoubleOrNull()
+    val hospLon = hospitalProfile.longitude.toDoubleOrNull()
+
+    var fitRevision by remember(dispatchRecord?.emergencyId) { mutableStateOf(0) }
+    val route = rememberPlannedRoute(RouteQuery(
+        dispatchRecord?.emergencyId?.toLongOrNull(), hospitalProfile.id, true,
+        RoadPoint(hospLat, hospLon), RoadPoint(dispatchRecord?.accidentLat, dispatchRecord?.accidentLon),
+        dispatchRecord?.currentStep == DispatchStep.DISPATCHED, profile = dispatchRecord?.routeProfile
+    ))
 
     Scaffold(
         containerColor = HealthcareBackground,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             HospitalGradientTopBar(
-                title = "Live Ambulance Tracking",
+                title = "Dispatch details",
                 subtitle = dispatchRecord?.emergencyId ?: "Fleet Telemetry",
                 onNavigationClick = if (showBottomBar) null else onBack,
                 navigationIcon = if (showBottomBar) null else Icons.Rounded.LocalShipping,
                 actions = {
-                    IconButton(onClick = onRefreshTracking) {
+                    IconButton(onClick = { onRefreshTracking(); route.refresh() }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Tracking", tint = White)
                     }
                     if (dispatchRecord != null) {
@@ -140,7 +151,7 @@ fun DispatchTrackingScreen(
                     EmptyStateCard(
                         icon = Icons.Rounded.LocalShipping,
                         title = "No Active Dispatch Tracking",
-                        subtitle = "Dispatch an available ambulance to an emergency case to monitor live route and location updates."
+                        subtitle = "Dispatch an available ambulance to an emergency case to view dispatch details."
                     )
                     HospitalOutlinedButton(
                         text = "Refresh Tracking",
@@ -153,7 +164,7 @@ fun DispatchTrackingScreen(
             return@Scaffold
         }
 
-        val hasLiveLocation = dispatchRecord.accidentLat != 0.0 || dispatchRecord.accidentLon != 0.0
+        val hasLiveLocation = dispatchRecord.accidentLat != null && dispatchRecord.accidentLon != null
 
         Column(
             modifier = Modifier
@@ -163,7 +174,7 @@ fun DispatchTrackingScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Large Live Map Section
+            // Planned hospital route only. No ambulance position is inferred.
             if (hasLiveLocation) {
                 Box(
                     modifier = Modifier
@@ -171,22 +182,30 @@ fun DispatchTrackingScreen(
                         .height(250.dp)
                 ) {
                     HospitalOsmMapView(
+                        incidentId = dispatchRecord.emergencyId,
                         accidentLat = dispatchRecord.accidentLat,
                         accidentLon = dispatchRecord.accidentLon,
                         accidentTitle = "Emergency ${dispatchRecord.emergencyId}",
-                        accidentSnippet = "Ambulance: ${dispatchRecord.ambulanceReg}",
+                        accidentSnippet = "Recorded incident location",
                         hospitalLat = hospLat,
                         hospitalLon = hospLon,
                         hospitalTitle = hospitalProfile.name,
                         modifier = Modifier.fillMaxSize(),
-                        showRoute = true,
-                        interactive = true
+                        road = route.state.points, provider = route.state.provider,
+                        fitRevision = fitRevision
                     )
+                    IconButton(
+                        onClick = { fitRevision++ },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
+                            .background(White, CircleShape)
+                    ) {
+                        Icon(Icons.Rounded.FitScreen, contentDescription = "Fit route", tint = MedicalBlue)
+                    }
                 }
             } else {
                 EmptyStateCard(
                     icon = Icons.Rounded.LocationOff,
-                    title = "Live GPS Coordinates Unavailable",
+                    title = "Incident GPS unavailable",
                     subtitle = "Waiting for valid accident location coordinates from the device."
                 )
             }
@@ -228,33 +247,29 @@ fun DispatchTrackingScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Ambulance: ${dispatchRecord.ambulanceReg}",
+                                text = "Ambulance: ${dispatchRecord.ambulanceReg ?: "Unavailable"}",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = DeepNavy
                             )
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = "Driver: ${dispatchRecord.driverName}",
+                                text = "Driver: ${dispatchRecord.driverName ?: "Unavailable"}",
                                 fontSize = 13.sp,
                                 color = TextSecondary
                             )
                             Text(
-                                text = "Phone: ${dispatchRecord.driverPhone}",
+                                text = "Phone: ${dispatchRecord.driverPhone ?: "Unavailable"}",
                                 fontSize = 12.sp,
                                 color = TextMuted
                             )
-                            if (dispatchRecord.distanceKm != null || dispatchRecord.etaMinutes != null) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                StatusPillBadge(
-                                    text = "Distance: ${dispatchRecord.distanceKm ?: "--"} km • ETA: ${dispatchRecord.etaMinutes ?: "--"} min",
-                                    backgroundColor = MedicalBlueLight,
-                                    textColor = MedicalBlue
-                                )
-                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text("Planned hospital to incident route", fontSize = 13.sp, color = DeepNavy)
+                            Text(route.state.summary, fontSize = 13.sp, color = MedicalBlue)
+                            Text("Ambulance GPS unavailable", fontSize = 12.sp, color = TextMuted)
                         }
 
-                        IconButton(
+                        if (!dispatchRecord.driverPhone.isNullOrBlank()) IconButton(
                             onClick = {
                                 try {
                                     context.startActivity(
@@ -262,7 +277,7 @@ fun DispatchTrackingScreen(
                                     )
                                 } catch (_: Exception) {
                                     scope.launch {
-                                        snackbarHostState.showSnackbar("Driver phone: ${dispatchRecord.driverPhone}")
+                                        snackbarHostState.showSnackbar("Driver phone: ${dispatchRecord.driverPhone ?: "Unavailable"}")
                                     }
                                 }
                             },
@@ -367,7 +382,7 @@ fun DispatchTrackingScreen(
                     onUpdateStep(dispatchRecord.emergencyId, selectedStep)
                     showStepDialog = false
                     scope.launch {
-                        snackbarHostState.showSnackbar("Tracking updated to ${selectedStep.label}")
+                        snackbarHostState.showSnackbar("Tracking updates are unavailable. No changes saved.")
                     }
                 }) {
                     Text("Update", color = MedicalBlue, fontWeight = FontWeight.Bold)

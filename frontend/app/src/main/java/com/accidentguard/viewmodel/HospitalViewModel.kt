@@ -45,7 +45,11 @@ class HospitalViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun loadDashboard(isUserInitiated: Boolean = false) {
-        val token = tokenManager.getAuthToken() ?: return
+        val token = tokenManager.getAuthToken()
+        if (token.isNullOrBlank()) {
+            _uiState.value = HospitalUiState.Error("Hospital authentication required")
+            return
+        }
 
         viewModelScope.launch {
             if (isUserInitiated) {
@@ -62,6 +66,8 @@ class HospitalViewModel(application: Application) : AndroidViewModel(application
                     newStats.totalAmbulances,
                     newStats.availableAmbulances
                 )
+            }.onFailure {
+                _stats.value = null
             }
 
             alertsResult.onSuccess { newAlerts ->
@@ -82,6 +88,7 @@ class HospitalViewModel(application: Application) : AndroidViewModel(application
                     HospitalUiState.Idle
                 }
             }.onFailure { error ->
+                _alerts.value = emptyList()
                 _uiState.value = HospitalUiState.Error(
                     error.message ?: "Failed to fetch emergency alerts"
                 )
@@ -98,62 +105,23 @@ class HospitalViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun directDispatchAmbulance(alertId: Long) {
-        val token = tokenManager.getAuthToken() ?: return
-
-        val available = _stats.value?.availableAmbulances
-            ?: tokenManager.getHospitalAvailableAmbulances()
-
-        if (available <= 0) {
-            _uiState.value = HospitalUiState.Error(
-                "No ambulances available for dispatch!"
-            )
-            return
-        }
-
-        viewModelScope.launch {
-            _uiState.value = HospitalUiState.ActionLoading
-
-            repo.dispatchAmbulance(
-                token = token,
-                alertId = alertId
-            ).onSuccess {
-                notificationHelper.showNotification(
-                    "Ambulance Dispatched",
-                    "An ambulance has been assigned to the emergency."
-                )
-                _uiState.value = HospitalUiState.Success(
-                    "Ambulance dispatched successfully!"
-                )
-                loadDashboard()
-            }.onFailure { error ->
-                val message = error.message ?: "Dispatch failed"
-                _uiState.value = HospitalUiState.Error(
-                    if (message.contains("available", ignoreCase = true) ||
-                        message.contains("empty", ignoreCase = true)
-                    ) {
-                        "All ambulances are currently busy."
-                    } else {
-                        "Dispatch failed: $message"
-                    }
-                )
-            }
-        }
-    }
-
     fun dispatchAmbulance(
         alertId: Long,
         ambulanceNumber: String,
         driverName: String,
         driverPhone: String,
-        etaMinutes: Int,
+        etaMinutes: Int?,
         notes: String
     ) {
-        val token = tokenManager.getAuthToken() ?: return
+        val token = tokenManager.getAuthToken()
+        if (token.isNullOrBlank()) {
+            _uiState.value = HospitalUiState.Error("Hospital authentication required")
+            return
+        }
 
-        if (ambulanceNumber.isBlank()) {
+        if (ambulanceNumber.isBlank() || driverName.isBlank() || driverPhone.isBlank() || (etaMinutes != null && etaMinutes <= 0)) {
             _uiState.value = HospitalUiState.Error(
-                "Ambulance number is required"
+            "Enter ambulance, driver, phone and optional positive ETA"
             )
             return
         }
@@ -188,7 +156,7 @@ class HospitalViewModel(application: Application) : AndroidViewModel(application
 
     fun admitPatient(
         alertId: Long,
-        notes: String = "Patient admitted and stabilized"
+        notes: String = ""
     ) {
         val token = tokenManager.getAuthToken() ?: return
 
@@ -221,16 +189,14 @@ class HospitalViewModel(application: Application) : AndroidViewModel(application
         val token = tokenManager.getAuthToken() ?: return
 
         val currentTotal = _stats.value?.totalAmbulances
-            ?: tokenManager.getHospitalTotalAmbulances()
         val currentAvailable = _stats.value?.availableAmbulances
-            ?: tokenManager.getHospitalAvailableAmbulances()
 
         val targetTotal = total ?: currentTotal
         val targetAvailable = available ?: currentAvailable
 
-        if (targetTotal < 1) {
+        if (targetTotal == null || targetAvailable == null || targetTotal < 0) {
             _uiState.value = HospitalUiState.Error(
-                "Total fleet must be at least 1"
+                "Enter both fleet counts"
             )
             return
         }
@@ -272,10 +238,9 @@ class HospitalViewModel(application: Application) : AndroidViewModel(application
 
     fun adjustAvailableFleet(delta: Int) {
         val total = _stats.value?.totalAmbulances
-            ?: tokenManager.getHospitalTotalAmbulances()
         val available = _stats.value?.availableAmbulances
-            ?: tokenManager.getHospitalAvailableAmbulances()
 
+        if (total == null || available == null) return
         val newAvailable = (available + delta).coerceIn(0, total)
 
         if (newAvailable != available) {

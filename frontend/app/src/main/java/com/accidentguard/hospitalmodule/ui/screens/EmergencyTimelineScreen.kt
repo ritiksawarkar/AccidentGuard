@@ -89,14 +89,9 @@ fun HospitalEmergencyTimelineScreen(
         }
 
         val stepsMeta = listOf(
-            Triple(DispatchStep.REPORTED, Icons.Rounded.ReportProblem, "Crash impact ${emergency.impactG}G • ${emergency.location}"),
-            Triple(DispatchStep.NOTIFIED, Icons.Rounded.NotificationsActive, "Emergency alert delivered to hospital"),
-            Triple(DispatchStep.ACCEPTED, Icons.Rounded.CheckCircle, if (currentOrder >= DispatchStep.ACCEPTED.order) "Accepted by hospital team" else "Awaiting acceptance"),
-            Triple(DispatchStep.ASSIGNED, Icons.Rounded.AssignmentTurnedIn, emergency.assignedAmbulanceNumber?.let { "Unit $it (${emergency.assignedDriverName ?: "Driver"})" } ?: "Awaiting unit assignment"),
-            Triple(DispatchStep.DISPATCHED, Icons.Rounded.LocalShipping, emergency.dispatchedAt?.let { "Dispatched at $it" } ?: "Pending dispatch"),
-            Triple(DispatchStep.ARRIVED, Icons.Rounded.MyLocation, if (currentOrder >= DispatchStep.ARRIVED.order) "Ambulance arrived at scene/hospital" else "Pending arrival"),
-            Triple(DispatchStep.ADMITTED, Icons.Rounded.Hotel, emergency.admittedAt?.let { "Admitted at $it" } ?: if (emergency.status == EmergencyStatus.ADMITTED) "Patient admitted to emergency care" else "Pending admission"),
-            Triple(DispatchStep.COMPLETED, Icons.Rounded.LocalHospital, if (emergency.status == EmergencyStatus.COMPLETED) "Emergency response closed" else "Ongoing response")
+            Triple(DispatchStep.REPORTED, Icons.Rounded.ReportProblem, emergency.location),
+            Triple(DispatchStep.DISPATCHED, Icons.Rounded.LocalShipping, emergency.assignedAmbulanceNumber ?: "Assignment unavailable"),
+            Triple(DispatchStep.ADMITTED, Icons.Rounded.Hotel, emergency.admittedAt ?: "Admission unconfirmed")
         )
 
         Column(
@@ -139,10 +134,13 @@ fun HospitalEmergencyTimelineScreen(
             HospitalCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     stepsMeta.forEachIndexed { idx, (step, icon, desc) ->
-                        val isCompleted = step.order < currentOrder ||
-                            (step == DispatchStep.COMPLETED && currentOrder == DispatchStep.COMPLETED.order) ||
-                            (step == DispatchStep.ADMITTED && currentOrder >= DispatchStep.ADMITTED.order)
-                        val isCurrent = step.order == currentOrder && !isCompleted
+                        val isCompleted = when (step) {
+                            DispatchStep.REPORTED -> true
+                            DispatchStep.DISPATCHED -> emergency.dispatchedAt != null
+                            DispatchStep.ADMITTED -> emergency.admittedAt != null
+                            else -> false
+                        }
+                        val isCurrent = false
                         val ts = dispatchRecord?.stepTimestamps?.get(step)
                             ?: when (step) {
                                 DispatchStep.REPORTED, DispatchStep.NOTIFIED -> emergency.createdAt ?: emergency.dateTime

@@ -17,16 +17,7 @@ class SensorRepository {
                 Result.failure(Exception("Failed to fetch sensor reading"))
             }
         } catch (e: Exception) {
-            val demoReading = SensorReading(
-                id = 1L,
-                vehicleId = vehicleId,
-                obstacleDistance = 68.0f,
-                accelerationG = 1.12f,
-                gyroscopeRadS = 0.08f,
-                status = "SAFE",
-                timestamp = "2 seconds ago"
-            )
-            Result.success(demoReading)
+            Result.failure(e)
         }
     }
 }

@@ -42,9 +42,9 @@ fun EmergencyOverviewScreen(
     val locationState by locationViewModel.uiState.collectAsState()
 
     val activeEmergency = syncedList.firstOrNull {
-        it.hospitalStatus !in setOf("CANCELLED", "DISCHARGED", "COMPLETED")
+        it.hospitalStatus in setOf("PENDING", "ACCEPTED", "DISPATCHED", "ON_THE_WAY", "ARRIVED_AT_SCENE")
     }
-    val hasGpsReady = locationState.isGpsEnabled && locationState.hasPermission
+    val hasGpsReady = locationState.isGpsEnabled && locationState.hasPermission && locationState.latitude != null && locationState.longitude != null
 
     var showSosConfirmDialog by remember { mutableStateOf(false) }
 
@@ -103,7 +103,7 @@ fun EmergencyOverviewScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (hasGpsReady) "GPS Dispatch Lock Ready" else "GPS Unavailable",
+                            text = if (hasGpsReady) "Phone GPS recorded" else "GPS Unavailable",
                             color = colors.textPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
@@ -243,7 +243,7 @@ fun EmergencyOverviewScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Live Response Tracking",
+                                text = "Emergency response",
                                 color = colors.textPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
@@ -256,14 +256,14 @@ fun EmergencyOverviewScreen(
                         }
 
                         Text(
-                            text = "${activeEmergency.hospitalName} · ${activeEmergency.distanceKm} km away",
+                            text = "${activeEmergency.hospitalName ?: "Hospital unavailable"} · ${activeEmergency.distanceKm?.let { "$it km straight-line" } ?: "Distance unavailable"}",
                             color = colors.textSecondary,
                             fontSize = 13.sp
                         )
 
                         if (!activeEmergency.ambulanceNumber.isNullOrBlank()) {
                             Text(
-                                text = "Ambulance ${activeEmergency.ambulanceNumber} (${activeEmergency.driverName ?: "En Route"})",
+                                text = "Ambulance ${activeEmergency.ambulanceNumber} (${activeEmergency.driverName ?: "Driver unavailable"})",
                                 color = UserSafeGreen,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -355,7 +355,7 @@ fun EmergencyOverviewScreen(
             },
             text = {
                 Text(
-                    text = "Proceed to the SOS alert countdown screen? You will have 10 seconds to cancel before the emergency alert is sent.",
+                    text = "Select your vehicle on the next screen. SOS is sent immediately when you tap Send Emergency SOS.",
                     color = colors.textSecondary
                 )
             },
@@ -367,7 +367,7 @@ fun EmergencyOverviewScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = UserDangerRed)
                 ) {
-                    Text("Activate SOS", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Continue to SOS", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {

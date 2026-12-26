@@ -28,23 +28,22 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 data class LiveLocationState(
-    val latitude: Double = 21.1458, // Nagpur default
-    val longitude: Double = 79.0882,
-    val speedKmh: Float = 0.0f,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val speedKmh: Float? = null,
     val gpsStatus: String = "Locating...",
     val lastUpdatedText: String = "Never",
     val isLoading: Boolean = true,
     val isSafetyLoading: Boolean = false,
     val safetyErrorMessage: String? = null,
     val isTrackingActive: Boolean = false,
-    val accuracy: Float = 0f,
+    val accuracy: Float? = null,
     val hasPermission: Boolean = false,
     val hasAudioPermission: Boolean = false,
     val isGpsEnabled: Boolean = false,
     val accidents: List<Accident> = emptyList(),
     val hospitals: List<Hospital> = emptyList(),
     val emergencyAlerts: List<EmergencyAlert> = emptyList(),
-    val isUsingDemoData: Boolean = false,
     val accidentOverlayCount: Int = 0,
     val hospitalOverlayCount: Int = 0,
     val alertOverlayCount: Int = 0,
@@ -99,7 +98,6 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
         val currentLat = _uiState.value.latitude
         val currentLon = _uiState.value.longitude
 
-        android.util.Log.d("LocationViewModel", "fetchSafetyData: Fetching for Lat: $currentLat, Lon: $currentLon")
         _uiState.value = _uiState.value.copy(isSafetyLoading = true, safetyErrorMessage = null)
 
         viewModelScope.launch {
@@ -109,29 +107,33 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
                     android.util.Log.d("LocationViewModel", "fetchSafetyData: Successfully fetched ${list.size} accidents")
                     _uiState.value = _uiState.value.copy(
                         accidents = list,
-                        accidentOverlayCount = list.size,
-                        isUsingDemoData = _uiState.value.isUsingDemoData || list.any { it.source == "demo" }
+                        accidentOverlayCount = list.size
                     )
                 }.onFailure { e ->
                     android.util.Log.e("LocationViewModel", "fetchSafetyData: Accident fetch failed: ${e.message}")
-                    _uiState.value = _uiState.value.copy(safetyErrorMessage = "Accidents: ${e.message}")
+                    _uiState.value = _uiState.value.copy(safetyErrorMessage = "Cached accident records may be stale; refresh failed: ${e.message}")
                 }
 
                 // Fetch Nearby Hospitals
-                hospitalRepository.getNearbyHospitals(token, currentLat, currentLon).onSuccess { list ->
+                if (currentLat != null && currentLon != null) hospitalRepository.getNearbyHospitals(token, currentLat, currentLon).onSuccess { list ->
                     android.util.Log.d("LocationViewModel", "fetchSafetyData: Successfully fetched ${list.size} hospitals")
                     val backendHosp = list.count { it.source == "backend" }
                     val osmHosp = list.count { it.source == "osm" }
-                    val isDemo = list.any { it.source == "demo" }
-                    
                     _uiState.value = _uiState.value.copy(
                         hospitals = list,
                         hospitalOverlayCount = backendHosp,
-                        osmHospitalOverlayCount = osmHosp,
-                        isUsingDemoData = _uiState.value.isUsingDemoData || isDemo
+                        osmHospitalOverlayCount = osmHosp
                     )
                 }.onFailure { e ->
                     android.util.Log.e("LocationViewModel", "fetchSafetyData: Hospital fetch failed: ${e.message}")
+                    _uiState.value = _uiState.value.copy(safetyErrorMessage = "Cached nearby-hospital records may be stale; refresh failed: ${e.message}")
+                }
+                else {
+                    _uiState.value = _uiState.value.copy(
+                        hospitals = emptyList(),
+                        hospitalOverlayCount = 0,
+                        osmHospitalOverlayCount = 0
+                    )
                 }
 
                 // Fetch Hospital Alerts
@@ -186,6 +188,10 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
             isTrackingActive = LocationService.isTracking
         )
 
+        if (!permissionGranted || !gpsEnabled) {
+            LiveSyncHub.clearLocation()
+            _uiState.value = _uiState.value.copy(latitude = null, longitude = null, accuracy = null, speedKmh = null)
+        }
         // Auto-start tracking if requirements are met and not already tracking
         if (permissionGranted && gpsEnabled && !LocationService.isTracking) {
             startTracking()
@@ -203,6 +209,8 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun updateStateWithLocation(location: Location) {
+        val fixTime = location.elapsedRealtimeNanos / 1_000_000L
+        if (android.os.SystemClock.elapsedRealtime() - fixTime !in 0L..15000L) return
         val sdf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
         val currentTime = sdf.format(Date())
 
@@ -212,9 +220,10 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
         _uiState.value = _uiState.value.copy(
             latitude = location.latitude,
             longitude = location.longitude,
-            speedKmh = location.speed * 3.6f,
-            accuracy = location.accuracy,
+            speedKmh = if (location.hasSpeed()) location.speed * 3.6f else null,
+            accuracy = location.accuracy.takeIf { location.hasAccuracy() },
             gpsStatus = when {
+                !location.hasAccuracy() -> "Accuracy unavailable"
                 location.accuracy < 15 -> "Live: High Accuracy"
                 location.accuracy < 40 -> "Live: Medium Accuracy"
                 else -> "Live: Low Accuracy"
@@ -223,14 +232,17 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
             isLoading = false
         )
 
-        LiveSyncHub.updateUserLocation(location.latitude, location.longitude)
+        LiveSyncHub.updateUserLocation(location.latitude, location.longitude, fixTime)
 
         // Refresh safety data if we move more than 500 meters or if data hasn't been loaded
         val distance = FloatArray(1)
-        Location.distanceBetween(oldLat, oldLon, location.latitude, location.longitude, distance)
-        val shouldRefresh = distance[0] > 500 || (_uiState.value.accidents.isEmpty() && _uiState.value.hospitals.isEmpty())
+        val shouldRefresh = if (oldLat != null && oldLon != null) {
+            Location.distanceBetween(oldLat, oldLon, location.latitude, location.longitude, distance)
+            distance[0] > 500
+        } else true
+        val refreshSafetyData = shouldRefresh || (_uiState.value.accidents.isEmpty() && _uiState.value.hospitals.isEmpty())
         
-        if (shouldRefresh) {
+        if (refreshSafetyData) {
             android.util.Log.d("LocationViewModel", "Significant movement (${distance[0]}m) or empty state. Refreshing safety data.")
             fetchSafetyData()
         }

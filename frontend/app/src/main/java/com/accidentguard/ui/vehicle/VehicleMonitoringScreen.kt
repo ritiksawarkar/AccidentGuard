@@ -46,9 +46,9 @@ fun VehicleMonitoringScreen(
         else -> UserElectricBlue to "Waiting for ESP32 ultrasonic & MPU6050 stream"
     }
 
-    val liveLat = if (state.latitude != 0.0) state.latitude else if (locationState.isGpsEnabled) locationState.latitude else 0.0
-    val liveLon = if (state.longitude != 0.0) state.longitude else if (locationState.isGpsEnabled) locationState.longitude else 0.0
-    val hasCoords = liveLat != 0.0 || liveLon != 0.0
+    val liveLat = state.latitude
+    val liveLon = state.longitude
+    val hasCoords = liveLat != null && liveLon != null
 
     Scaffold(
         topBar = {
@@ -207,7 +207,7 @@ fun VehicleMonitoringScreen(
                                 )
                                 Row(verticalAlignment = Alignment.Bottom) {
                                     Text(
-                                        text = if (state.hasVehicle) "${state.vehicleSpeedKmh.toInt()}" else "--",
+                                        text = state.vehicleSpeedKmh?.toInt()?.toString() ?: "--",
                                         color = Color.White,
                                         fontSize = 32.sp,
                                         fontWeight = FontWeight.ExtraBold
@@ -291,7 +291,7 @@ fun VehicleMonitoringScreen(
                     title = "ESP32 Hardware",
                     value = state.esp32Status,
                     unit = "",
-                    statusLabel = if (state.hasTelemetry) "ONLINE" else "OFFLINE",
+                    statusLabel = if (state.hasTelemetry) "RECENT" else "OFFLINE",
                     statusColor = if (state.hasTelemetry) UserSafeGreen else UserWarningOrange,
                     icon = Icons.Rounded.Memory,
                     iconColor = UserElectricBlue,
@@ -299,10 +299,10 @@ fun VehicleMonitoringScreen(
                 )
                 VehicleMetricCard(
                     title = "Vehicle Battery",
-                    value = if (state.hasVehicle && state.batteryPercent > 0) "${state.batteryPercent}" else "--",
-                    unit = if (state.hasVehicle && state.batteryPercent > 0) "%" else "",
-                    statusLabel = if (state.batteryPercent in 1..20) "LOW" else "OK",
-                    statusColor = if (state.batteryPercent in 1..20) UserWarningOrange else UserSafeGreen,
+                    value = if (state.hasVehicle && state.batteryPercent != null) "${state.batteryPercent}" else "--",
+                    unit = if (state.hasVehicle && state.batteryPercent != null) "%" else "",
+                    statusLabel = state.batteryPercent?.let { if (it <= 20) "LOW" else "OK" } ?: "UNAVAILABLE",
+                    statusColor = if ((state.batteryPercent ?: -1) <= 20) UserWarningOrange else UserSafeGreen,
                     icon = Icons.Rounded.BatteryChargingFull,
                     iconColor = UserSafeGreen,
                     modifier = Modifier.weight(1f)
@@ -339,7 +339,7 @@ fun VehicleMonitoringScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = "Live GPS Coordinates",
+                                    text = "Vehicle GPS coordinates",
                                     color = colors.textPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold

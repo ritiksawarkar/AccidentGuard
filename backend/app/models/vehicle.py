@@ -8,11 +8,11 @@ class Vehicle(Base):
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
-    name = Column(String(100), nullable=False, default="Car 01")
+    name = Column(String(100), nullable=False)
     vehicle_number = Column(String(50), nullable=False)
-    device_id = Column(String(50), nullable=True, default="ESP32_DEV_01")
-    status = Column(String(30), nullable=False, default="connected")
-    battery_level = Column(Integer, default=82)
+    device_id = Column(String(50), nullable=True)
+    status = Column(String(30), nullable=False, default="unavailable")
+    battery_level = Column(Integer, nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 

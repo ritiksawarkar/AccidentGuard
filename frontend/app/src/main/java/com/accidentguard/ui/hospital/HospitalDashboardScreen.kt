@@ -147,7 +147,7 @@ fun HospitalDashboardScreen(
                                     }
                                 },
                                 onOpenMap = { lat, lng ->
-                                    if (lat != 0.0 && lng != 0.0) {
+                                    if (lat != null && lng != null) {
                                         try {
                                             val uri = Uri.parse("geo:$lat,$lng?q=$lat,$lng(Accident+Location)")
                                             val intent = Intent(Intent.ACTION_VIEW, uri)
@@ -159,7 +159,7 @@ fun HospitalDashboardScreen(
                                         Toast.makeText(context, "Accident location unknown", Toast.LENGTH_SHORT).show()
                                     }
                                 },
-                                onDirectDispatch = { viewModel.directDispatchAmbulance(alert.id) },
+                                onDirectDispatch = { showCustomDispatchDialog = alert },
                                 onCustomDispatch = { showCustomDispatchDialog = alert },
                                 onAdmit = { viewModel.admitPatient(alert.id) }
                             )
@@ -195,7 +195,7 @@ fun HospitalDashboardScreen(
             // ── Custom Dispatch Ambulance Dialog ──
             showCustomDispatchDialog?.let { alert ->
                 CustomDispatchAmbulanceDialog(
-                    alert = alert,
+                    victimName = alert.victim.userName,
                     onDismiss = { showCustomDispatchDialog = null },
                     onConfirm = { ambNo, driverName, driverPhone, eta, notes ->
                         viewModel.dispatchAmbulance(
@@ -278,7 +278,7 @@ fun HospitalSummaryBanner(
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "${stats?.availableAmbulances ?: 0} / ${stats?.totalAmbulances ?: 0} Units Ready",
+                        text = "${stats?.availableAmbulances ?: "--"} / ${stats?.totalAmbulances ?: "--"} Units Ready",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = PrimaryBlue
@@ -300,19 +300,19 @@ fun HospitalSummaryBanner(
             ) {
                 SummaryChip(
                     label = "Pending", 
-                    count = stats?.pendingEmergencies ?: 0, 
+                    count = stats?.pendingEmergencies,
                     color = DangerRed,
                     modifier = Modifier.weight(1f)
                 )
                 SummaryChip(
                     label = "En Route", 
-                    count = stats?.activeDispatches ?: 0, 
+                    count = stats?.activeDispatches,
                     color = WarningOrange,
                     modifier = Modifier.weight(1f)
                 )
                 SummaryChip(
                     label = "Admitted", 
-                    count = stats?.admittedPatients ?: 0, 
+                    count = stats?.admittedPatients,
                     color = SafeGreen,
                     modifier = Modifier.weight(1f)
                 )
@@ -322,7 +322,7 @@ fun HospitalSummaryBanner(
 }
 
 @Composable
-fun SummaryChip(label: String, count: Int, color: Color, modifier: Modifier = Modifier) {
+fun SummaryChip(label: String, count: Int?, color: Color, modifier: Modifier = Modifier) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = color.copy(alpha = 0.1f),
@@ -336,7 +336,7 @@ fun SummaryChip(label: String, count: Int, color: Color, modifier: Modifier = Mo
             Box(modifier = Modifier.size(6.dp).background(color, CircleShape))
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "$count $label", 
+                text = "${count ?: "--"} $label",
                 color = color, 
                 style = MaterialTheme.typography.labelSmall, 
                 fontWeight = FontWeight.Bold
@@ -361,7 +361,7 @@ fun EmptyIncidentsState() {
         }
         Spacer(modifier = Modifier.height(20.dp))
         Text("No Active Incidents", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text("System status: Standby. All calls handled.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Text("No emergency records are currently available.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
     }
 }
 
@@ -369,7 +369,7 @@ fun EmptyIncidentsState() {
 private fun HospitalAlertCard(
     alert: EmergencyAlert,
     onCallVictim: (String) -> Unit,
-    onOpenMap: (Double, Double) -> Unit,
+    onOpenMap: (Double?, Double?) -> Unit,
     onDirectDispatch: () -> Unit,
     onCustomDispatch: () -> Unit,
     onAdmit: () -> Unit
@@ -419,7 +419,7 @@ private fun HospitalAlertCard(
                     color = Color(0xFFF3E5F5)
                 ) {
                     Text(
-                        text = "⚡ ${alert.impactG}G Impact",
+                        text = "⚡ ${alert.impactG?.let { "${it}G" } ?: "Impact unavailable"}",
                         color = Color(0xFF7B1FA2),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -444,13 +444,13 @@ private fun HospitalAlertCard(
             Row(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("👤 VICTIM INFO", fontSize = 10.sp, color = TextSecondary, fontWeight = FontWeight.Bold)
-                    Text(alert.victim.userName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                    Text(alert.victim.userPhone, fontSize = 12.sp, color = PrimaryBlue, modifier = Modifier.clickable { onCallVictim(alert.victim.userPhone) })
+                    Text(alert.victim.userName ?: "Unavailable", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    Text(alert.victim.userPhone ?: "Unavailable", fontSize = 12.sp, color = PrimaryBlue, modifier = Modifier.clickable { onCallVictim(alert.victim.userPhone.orEmpty()) })
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text("🚗 VEHICLE", fontSize = 10.sp, color = TextSecondary, fontWeight = FontWeight.Bold)
-                    Text(alert.victim.vehicleName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                    Text(alert.victim.vehicleNumber, fontSize = 12.sp, color = TextSecondary)
+                    Text(alert.victim.vehicleName ?: "Unavailable", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    Text(alert.victim.vehicleNumber ?: "Unavailable", fontSize = 12.sp, color = TextSecondary)
                 }
             }
 
@@ -482,7 +482,7 @@ private fun HospitalAlertCard(
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = "${String.format("%.4f", alert.latitude)}, ${String.format("%.4f", alert.longitude)}",
+                    text = if (alert.latitude != null && alert.longitude != null) String.format("%.4f, %.4f", alert.latitude, alert.longitude) else "GPS unavailable",
                     fontSize = 11.sp,
                     color = TextSecondary
                 )
@@ -504,13 +504,13 @@ private fun HospitalAlertCard(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                "Unit: ${alert.ambulanceNumber} • ETA: ${alert.etaMinutes ?: 8}m",
+                                "Unit: ${alert.ambulanceNumber}",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
                                 color = WarningOrange
                             )
                             Text(
-                                "Driver: ${alert.driverName ?: "Emergency Unit"} (${alert.driverPhone ?: "108"})",
+                                "Driver: ${alert.driverName ?: "Unavailable"} (${alert.driverPhone ?: "Unavailable"})",
                                 fontSize = 11.sp,
                                 color = WarningOrange.copy(alpha = 0.8f)
                             )
@@ -527,7 +527,7 @@ private fun HospitalAlertCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
-                    onClick = { onCallVictim(alert.victim.userPhone) },
+                    onClick = { onCallVictim(alert.victim.userPhone.orEmpty()) },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(8.dp),
                     contentPadding = PaddingValues(0.dp)
@@ -588,16 +588,18 @@ private fun HospitalAlertCard(
 }
 
 @Composable
-private fun CustomDispatchAmbulanceDialog(
-    alert: EmergencyAlert,
+internal fun CustomDispatchAmbulanceDialog(
+    victimName: String?,
+    error: String? = null,
+    busy: Boolean = false,
     onDismiss: () -> Unit,
-    onConfirm: (ambNo: String, driverName: String, driverPhone: String, eta: Int, notes: String) -> Unit
+    onConfirm: (ambNo: String, driverName: String, driverPhone: String, eta: Int?, notes: String) -> Unit
 ) {
-    var ambulanceNo by remember { mutableStateOf("AMB-${(alert.id % 15) + 1}") }
-    var driverName by remember { mutableStateOf("Rajesh Sharma") }
-    var driverPhone by remember { mutableStateOf("+91 9822114477") }
-    var etaMinutes by remember { mutableStateOf("8") }
-    var notes by remember { mutableStateOf("Emergency trauma unit ready with oxygen support") }
+    var ambulanceNo by remember { mutableStateOf("") }
+    var driverName by remember { mutableStateOf("") }
+    var driverPhone by remember { mutableStateOf("") }
+    var etaMinutes by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -613,8 +615,9 @@ private fun CustomDispatchAmbulanceDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                error?.let { Text(it, color = DangerRed) }
                 Text(
-                    "Assigning for victim: ${alert.victim.userName}",
+                    "Assigning for victim: ${victimName ?: "Unavailable"}",
                     fontSize = 12.sp,
                     color = TextSecondary
                 )
@@ -646,7 +649,7 @@ private fun CustomDispatchAmbulanceDialog(
                 OutlinedTextField(
                     value = etaMinutes,
                     onValueChange = { etaMinutes = it },
-                    label = { Text("ETA (Minutes)") },
+                    label = { Text("Operator estimate (optional, minutes)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -663,9 +666,12 @@ private fun CustomDispatchAmbulanceDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val eta = etaMinutes.toIntOrNull() ?: 8
-                    onConfirm(ambulanceNo, driverName, driverPhone, eta, notes)
+                    val eta = etaMinutes.toIntOrNull()
+                    if (ambulanceNo.isNotBlank() && driverName.isNotBlank() && driverPhone.isNotBlank() && (etaMinutes.isBlank() || (eta != null && eta > 0))) {
+                        onConfirm(ambulanceNo.trim(), driverName.trim(), driverPhone.trim(), eta, notes.trim())
+                    }
                 },
+                enabled = !busy && ambulanceNo.isNotBlank() && driverName.isNotBlank() && driverPhone.isNotBlank() && (etaMinutes.isBlank() || (etaMinutes.toIntOrNull() ?: 0) > 0),
                 colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
             ) {
                 Text("Confirm Dispatch")
@@ -685,8 +691,8 @@ private fun FleetManageDialog(
     onDismiss: () -> Unit,
     onUpdate: (Int, Int) -> Unit
 ) {
-    var editTotal by remember { mutableStateOf(stats?.totalAmbulances?.toString() ?: "5") }
-    var editAvail by remember { mutableStateOf(stats?.availableAmbulances?.toString() ?: "5") }
+    var editTotal by remember { mutableStateOf(stats?.totalAmbulances?.toString() ?: "") }
+    var editAvail by remember { mutableStateOf(stats?.availableAmbulances?.toString() ?: "") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -728,9 +734,9 @@ private fun FleetManageDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val t = editTotal.toIntOrNull() ?: stats?.totalAmbulances ?: 5
-                    val a = editAvail.toIntOrNull() ?: stats?.availableAmbulances ?: 5
-                    onUpdate(t, a)
+                    val t = editTotal.toIntOrNull()
+                    val a = editAvail.toIntOrNull()
+                    if (t != null && a != null && a in 0..t) onUpdate(t, a)
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
             ) {

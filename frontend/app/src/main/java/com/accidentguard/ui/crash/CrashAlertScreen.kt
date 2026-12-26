@@ -42,12 +42,6 @@ fun CrashAlertScreen(
     val locationViewModel: LocationViewModel = viewModel()
     val locationState by locationViewModel.uiState.collectAsState()
 
-    LaunchedEffect(Unit) {
-        if (!state.isCrashDetected && !state.isSent && !state.isCancelled) {
-            viewModel.triggerSimulatedCrash()
-        }
-    }
-
     LaunchedEffect(state.activeCallSessionId, state.livekitToken, state.livekitUrl) {
         val sessionId = state.activeCallSessionId
         val token = state.livekitToken
@@ -63,7 +57,8 @@ fun CrashAlertScreen(
     }
 
     val isEmergencyActive = (state.isCrashDetected || state.isSent) && !state.isCancelled
-    val hasGpsReady = locationState.isGpsEnabled && locationState.hasPermission
+    val busy = state.isSending || state.isCancelling
+    androidx.activity.compose.BackHandler(enabled = busy) { }
 
     Box(
         modifier = Modifier
@@ -98,7 +93,7 @@ fun CrashAlertScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = { navController.popBackStack() },
+                    onClick = { if (!busy) navController.popBackStack() },
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
@@ -115,10 +110,12 @@ fun CrashAlertScreen(
 
                 MonitoringStatusIndicator(
                     label = when {
-                        state.isSent -> "SOS CONFIRMED"
+                        state.isCancelling -> "CANCELLING"
+                        state.errorMessage != null -> "UNCONFIRMED"
+                        state.isSent -> "SOS RECORDED"
                         state.isSending -> "SENDING"
                         state.isCancelled -> "CANCELLED"
-                        else -> "COUNTDOWN"
+                        else -> "READY"
                     },
                     color = when {
                         state.isSent -> UserSafeGreen
@@ -139,7 +136,7 @@ fun CrashAlertScreen(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         val animatedProgress by animateFloatAsState(
-                            targetValue = if (state.isSent) 1f else (state.countdownSeconds / 10f).coerceIn(0f, 1f),
+                            targetValue = if (state.isSent) 1f else if (state.isSending) 0.6f else 0f,
                             animationSpec = tween(450),
                             label = "sosProgress"
                         )
@@ -171,13 +168,13 @@ fun CrashAlertScreen(
                                 )
                             } else {
                                 Text(
-                                    text = "${state.countdownSeconds}s",
+                                    text = if (state.isSending) "SOS" else "RETRY",
                                     color = Color.White,
-                                    fontSize = 42.sp,
+                                    fontSize = 30.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Text(
-                                    text = "AUTO SOS",
+                                    text = "USER INITIATED",
                                     color = Color.White.copy(alpha = 0.8f),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
@@ -190,7 +187,12 @@ fun CrashAlertScreen(
                 Spacer(modifier = Modifier.height(22.dp))
 
                 Text(
-                    text = if (state.isSent) "Emergency Alert Dispatched" else "Emergency SOS Activated",
+                    text = when {
+                        state.isCancelling -> "Cancelling SOS"
+                        state.isSent -> "SOS Recorded"
+                        state.isSending -> "Sending SOS"
+                        else -> "SOS Unconfirmed"
+                    },
                     color = Color.White,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -219,12 +221,8 @@ fun CrashAlertScreen(
                     ) {
                         SosDetailRow(
                             icon = Icons.Rounded.GpsFixed,
-                            label = "GPS Status",
-                            value = if (hasGpsReady) {
-                                String.format(Locale.US, "%.4f, %.4f", locationState.latitude, locationState.longitude)
-                            } else {
-                                "GPS disabled — fallback active"
-                            }
+                            label = "Report location",
+                            value = state.locationStr
                         )
                         SosDetailRow(
                             icon = Icons.Rounded.DirectionsCar,
@@ -234,13 +232,13 @@ fun CrashAlertScreen(
                         SosDetailRow(
                             icon = Icons.Rounded.Sensors,
                             label = "Impact Telemetry",
-                            value = "${state.impactG}G"
+                            value = state.impactG?.let { "$it G" } ?: "Unavailable"
                         )
                         state.reportedAccidentId?.let { id ->
                             SosDetailRow(
                                 icon = Icons.Rounded.ConfirmationNumber,
                                 label = "Incident ID",
-                                value = "ACC-LIVE-$id"
+                                value = id.toString()
                             )
                         }
                     }
@@ -277,9 +275,10 @@ fun CrashAlertScreen(
 
                 if (state.isSent && state.reportedAccidentId != null) {
                     Button(
+                        enabled = !busy,
                         onClick = {
                             navController.navigate(
-                                Screen.EmergencyTimeline.createRoute("ACC-LIVE-${state.reportedAccidentId}")
+                                Screen.EmergencyTimeline.createRoute(state.reportedAccidentId.toString())
                             )
                         },
                         modifier = Modifier
@@ -337,9 +336,8 @@ fun CrashAlertScreen(
                 OutlinedButton(
                     onClick = {
                         viewModel.cancelEmergencyAlert()
-                        navController.popBackStack()
                     },
-                    enabled = !state.isSending,
+                    enabled = !busy && state.isSent,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),
@@ -371,28 +369,42 @@ fun CrashAlertScreen(
                 }
                 Spacer(modifier = Modifier.height(18.dp))
                 Text(
-                    text = "Emergency Alert Cancelled",
+                    text = if (state.isCancelled) "Emergency Alert Cancelled" else "Prepare Emergency SOS",
                     color = colors.textPrimary,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "You are marked safe and alert countdown stopped.",
+                    text = if (state.isCancelled) "Server confirmed cancellation." else "Send an alert only when you need emergency assistance.",
                     color = colors.textSecondary,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center
                 )
+                Text(if (state.loadingVehicles) "Loading vehicles..." else "Select the registered vehicle for this SOS")
+                state.vehicles.forEach { vehicle ->
+                    TextButton(onClick = { viewModel.selectVehicle(vehicle.id) }) {
+                        RadioButton(selected = vehicle.id == state.selectedId, onClick = null)
+                        Text("${vehicle.name}  ${vehicle.vehicleNumber}")
+                    }
+                }
+                state.errorMessage?.let {
+                    Text(it, color = UserDangerRed)
+                    TextButton(onClick = viewModel::loadVehicles) { Text("Reload vehicles") }
+                }
+                Text(if (locationState.hasPermission && locationState.isGpsEnabled)
+                    "A recent phone location will be included if available." else "SOS can be sent without GPS.")
                 Spacer(modifier = Modifier.height(28.dp))
                 Button(
-                    onClick = { viewModel.triggerSimulatedCrash() },
+                    enabled = state.selectedId != null && !busy,
+                    onClick = { viewModel.sendImmediateEmergencyAlert() },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = UserDangerRed)
                 ) {
-                    Text("Activate SOS Countdown", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Send Emergency SOS", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         }

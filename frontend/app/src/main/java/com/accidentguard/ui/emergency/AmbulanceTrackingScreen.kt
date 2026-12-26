@@ -1,6 +1,5 @@
 package com.accidentguard.ui.emergency
 
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,15 +14,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavController
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.accidentguard.R
@@ -32,101 +26,37 @@ import com.accidentguard.ui.components.UserTopBar
 import com.accidentguard.ui.navigation.Screen
 import com.accidentguard.ui.theme.*
 import com.accidentguard.viewmodel.UserEmergencySyncViewModel
-import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
-import org.osmdroid.util.GeoPoint
-import org.osmdroid.views.MapView
-import org.osmdroid.views.overlay.Marker
-import org.osmdroid.views.overlay.Polyline
+import com.accidentguard.data.model.RoadPoint
+import com.accidentguard.data.model.RouteQuery
+import com.accidentguard.ui.components.rememberPlannedRoute
+import com.accidentguard.hospitalmodule.ui.components.HospitalOsmMapView
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AmbulanceTrackingScreen(
     navController: NavController,
-    accidentId: String = "ACC-2025-0342"
+    accidentId: String = ""
 ) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val syncViewModel: UserEmergencySyncViewModel = viewModel()
     val syncedList by syncViewModel.syncedEmergencies.collectAsState()
     val live = syncedList.find { it.emergencyId == accidentId }
-        ?: syncedList.firstOrNull { it.hospitalStatus != "CANCELLED" }
-
-    // Initialize Osmdroid Configuration safely
-    LaunchedEffect(Unit) {
-        Configuration.getInstance().load(context, context.getSharedPreferences("osmdroid", Context.MODE_PRIVATE))
-        Configuration.getInstance().userAgentValue = context.packageName
-    }
-
-    val mapView = remember {
-        MapView(context).apply {
-            setTileSource(TileSourceFactory.MAPNIK)
-            setMultiTouchControls(true)
-            controller.setZoom(14.5)
+    if (live == null) {
+        androidx.compose.foundation.layout.Column {
+            Text("Requested emergency unavailable")
+            TextButton(onClick = { navController.popBackStack() }) { Text("Back") }
         }
+        return
     }
 
-    // Map Lifecycle observer - untouched map functionality
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                else -> {}
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            mapView.onDetach()
-        }
-    }
-
-    // Coordinates: Emergency Location & Hospital & Ambulance (synced live)
-    val accidentLocation = remember(live?.latitude, live?.longitude) {
-        GeoPoint(live?.latitude ?: 23.2599, live?.longitude ?: 77.4126)
-    }
-    val hospitalLocation = remember(live?.hospitalLat, live?.hospitalLon) {
-        GeoPoint(live?.hospitalLat ?: 23.2650, live?.hospitalLon ?: 77.4200)
-    }
-    val ambulanceLocation = remember(accidentLocation, hospitalLocation) {
-        GeoPoint(
-            (accidentLocation.latitude + hospitalLocation.latitude) / 2.0,
-            (accidentLocation.longitude + hospitalLocation.longitude) / 2.0
-        )
-    }
-
-    LaunchedEffect(mapView, accidentLocation, hospitalLocation, live?.ambulanceNumber, live?.hospitalName) {
-        mapView.overlays.clear()
-        mapView.controller.setCenter(ambulanceLocation)
-
-        // Add ambulance marker
-        val ambMarker = Marker(mapView).apply {
-            position = ambulanceLocation
-            title = "Ambulance ${live?.ambulanceNumber ?: "MP04 AB 1234"} (${live?.hospitalStatus ?: "En Route"})"
-            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-        }
-        mapView.overlays.add(ambMarker)
-
-        // Add hospital marker
-        val hospMarker = Marker(mapView).apply {
-            position = hospitalLocation
-            title = live?.hospitalName ?: "City Care Hospital"
-            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-        }
-        mapView.overlays.add(hospMarker)
-
-        // Route line polyline
-        val routeLine = Polyline().apply {
-            addPoint(hospitalLocation)
-            addPoint(ambulanceLocation)
-            addPoint(accidentLocation)
-            outlinePaint.color = android.graphics.Color.parseColor("#6C2DB9")
-            outlinePaint.strokeWidth = 10f
-        }
-        mapView.overlays.add(routeLine)
-        mapView.invalidate()
-    }
+    val query = RouteQuery(
+        live.backendAccidentId, live.hospitalId, false,
+        RoadPoint(live.hospitalLat, live.hospitalLon), RoadPoint(live.latitude, live.longitude),
+        live.hospitalStatus == "DISPATCHED", profile = live.routeProfile
+    )
+    val route = rememberPlannedRoute(query)
+    var fitRevision by remember(accidentId) { mutableIntStateOf(0) }
 
     Scaffold(
         topBar = {
@@ -148,7 +78,7 @@ fun AmbulanceTrackingScreen(
                 .padding(padding)
         ) {
             // Horizontal Phase Stepper: Dispatched -> En Route -> Arrived -> Admitted
-            val st = live?.hospitalStatus?.uppercase() ?: "ON_THE_WAY"
+            val st = live.hospitalStatus.uppercase()
             val isDispatched = st in setOf("DISPATCHED", "ON_THE_WAY", "ARRIVED_AT_SCENE", "ARRIVED_AT_HOSPITAL", "ADMITTED", "COMPLETED")
             val isEnRouteDone = st in setOf("ARRIVED_AT_SCENE", "ARRIVED_AT_HOSPITAL", "ADMITTED", "COMPLETED")
             val isArrived = st in setOf("ARRIVED_AT_SCENE", "ARRIVED_AT_HOSPITAL", "ADMITTED", "COMPLETED")
@@ -168,9 +98,9 @@ fun AmbulanceTrackingScreen(
                 ) {
                     PhaseChip("Dispatched", isDone = isDispatched, isActive = st == "DISPATCHED")
                     Box(modifier = Modifier.width(20.dp).height(2.dp).background(if (isDispatched) ActiveGreen else Color(0xFFE5E7EB)))
-                    PhaseChip("En Route", isDone = isEnRouteDone, isActive = st == "ON_THE_WAY")
+                    PhaseChip("En route", isDone = false, isActive = st == "ON_THE_WAY")
                     Box(modifier = Modifier.width(20.dp).height(2.dp).background(if (isArrived) ActiveGreen else Color(0xFFE5E7EB)))
-                    PhaseChip("Arrived", isDone = isAdmitted, isActive = st == "ARRIVED_AT_SCENE" || st == "ARRIVED_AT_HOSPITAL")
+                    PhaseChip("Arrived", isDone = isArrived && !isAdmitted, isActive = st == "ARRIVED_AT_SCENE" || st == "ARRIVED_AT_HOSPITAL")
                     Box(modifier = Modifier.width(20.dp).height(2.dp).background(if (isAdmitted) ActiveGreen else Color(0xFFE5E7EB)))
                     PhaseChip("Admitted", isDone = isAdmitted, isActive = isAdmitted)
                 }
@@ -185,17 +115,26 @@ fun AmbulanceTrackingScreen(
                     .clip(RoundedCornerShape(20.dp))
                     .border(1.dp, BorderGrey, RoundedCornerShape(20.dp))
             ) {
-                AndroidView(
-                    factory = { mapView },
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (query.source.valid || query.destination.valid) {
+                    HospitalOsmMapView(
+                        incidentId = accidentId,
+                        accidentLat = live.latitude, accidentLon = live.longitude,
+                        accidentTitle = "Incident $accidentId", accidentSnippet = "Recorded location",
+                        hospitalLat = live.hospitalLat, hospitalLon = live.hospitalLon,
+                        hospitalTitle = live.hospitalName ?: "Assigned hospital",
+                        road = route.state.points, provider = route.state.provider, fitRevision = fitRevision, modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = "Location coordinates unavailable",
+                        modifier = Modifier.align(Alignment.Center).background(Color.White.copy(alpha = 0.9f)).padding(12.dp),
+                        color = TextSecondary
+                    )
+                }
 
                 // Floating Re-center GPS button
                 FloatingActionButton(
-                    onClick = {
-                        mapView.controller.animateTo(ambulanceLocation)
-                        mapView.controller.setZoom(16.0)
-                    },
+                    onClick = { fitRevision++ },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(16.dp)
@@ -204,18 +143,18 @@ fun AmbulanceTrackingScreen(
                     containerColor = Color.White,
                     contentColor = BrandPurplePrimary
                 ) {
-                    Icon(Icons.Default.MyLocation, contentDescription = "Center")
+                    Icon(Icons.Default.ZoomOutMap, contentDescription = "Fit planned route")
                 }
             }
 
-            // Driver & Ambulance Info Card matching Screen 11 mockup
+            // Assignment details and planned road metrics
             Card(
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.White),
                 elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
+                Column(modifier = Modifier.heightIn(max = 310.dp).verticalScroll(rememberScrollState()).padding(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -239,23 +178,29 @@ fun AmbulanceTrackingScreen(
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Ambulance ${live?.ambulanceNumber ?: "MP04 AB 1234"}",
+                                text = "Ambulance ${live.ambulanceNumber ?: "Unavailable"}",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Driver: ${live?.driverName ?: "Suresh Yadav"}",
+                                text = "Driver: ${live.driverName ?: "Unavailable"}",
                                 fontSize = 13.sp,
                                 color = TextSecondary
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Metric Chips Row: ETA | Distance
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Planned route · Hospital to incident", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(route.state.freshness, fontSize = 12.sp, color = TextSecondary)
+                        }
+                        IconButton(onClick = route.refresh) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh route", tint = BrandPurplePrimary)
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -277,8 +222,8 @@ fun AmbulanceTrackingScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
-                                    Text("ETA", fontSize = 10.sp, color = TextMuted)
-                                    Text("${live?.etaMinutes ?: 8} min", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = BrandPurpleDark)
+                                    Text("Est. travel time", fontSize = 10.sp, color = TextMuted)
+                                    Text(route.state.duration, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = BrandPurpleDark)
                                 }
                             }
                         }
@@ -300,8 +245,8 @@ fun AmbulanceTrackingScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
-                                    Text("Distance", fontSize = 10.sp, color = TextMuted)
-                                    Text("${live?.distanceKm ?: 2.8} km", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = BrandPurpleDark)
+                                    Text("Road distance", fontSize = 10.sp, color = TextMuted)
+                                    Text(route.state.distance, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = BrandPurpleDark)
                                 }
                             }
                         }
@@ -309,7 +254,8 @@ fun AmbulanceTrackingScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Button: "View Live Location"
+                    Text("Ambulance live location and arrival time unavailable", fontSize = 12.sp, color = TextSecondary)
+                    Spacer(Modifier.height(6.dp))
                     OutlinedButton(
                         onClick = {
                             navController.navigate(Screen.LiveLocation.route)
@@ -329,7 +275,7 @@ fun AmbulanceTrackingScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "View Live Location",
+                            text = "View phone GPS",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )

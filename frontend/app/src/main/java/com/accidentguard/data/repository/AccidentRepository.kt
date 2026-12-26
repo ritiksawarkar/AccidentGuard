@@ -13,8 +13,10 @@ class AccidentRepository {
         try {
             android.util.Log.d("AccidentRepository", "getAccidentHistory: Fetching from api/accidents")
             val response = api.getAccidentHistory("Bearer $token")
+            if (response.code() in listOf(401, 403)) return@withContext Result.failure(retrofit2.HttpException(response))
             if (response.isSuccessful && response.body()?.success == true) {
-                val data = (response.body()?.data ?: emptyList()).map { it.copy(source = "backend") }
+                val data = response.body()?.data?.map { it.copy(source = "backend") }
+                    ?: return@withContext Result.failure(Exception("Accident history unavailable"))
                 android.util.Log.d("AccidentRepository", "getAccidentHistory: Success. Received ${data.size} records")
                 Result.success(data)
             } else {
@@ -23,13 +25,8 @@ class AccidentRepository {
                 Result.failure(Exception(errorMsg))
             }
         } catch (e: Exception) {
-            android.util.Log.w("AccidentRepository", "getAccidentHistory: Exception occurred: ${e.message}. Using demo fallback data.")
-            val demoList = listOf(
-                Accident(1L, 1L, "06 October 2026", "10:32 PM", 21.1458, 79.0882, 4.8f, "emergency_sent", "2026-10-06 22:32:00", source = "demo"),
-                Accident(2L, 1L, "28 September 2026", "06:45 PM", 21.1462, 79.0911, 3.9f, "cancelled", "2026-09-28 18:45:00", source = "demo"),
-                Accident(3L, 1L, "15 September 2026", "09:12 AM", 21.1490, 79.0880, 2.1f, "false_alarm", "2026-09-15 09:12:00", source = "demo")
-            )
-            Result.success(demoList)
+            android.util.Log.w("AccidentRepository", "getAccidentHistory: Exception occurred: ${e.message}")
+            Result.failure(e)
         }
     }
 
@@ -56,8 +53,7 @@ class AccidentRepository {
                 Result.failure(Exception("Failed to cancel alert"))
             }
         } catch (e: Exception) {
-            val demoCancelled = Accident(1L, 1L, "06 October 2026", "10:32 PM", 21.1458, 79.0882, 4.8f, "cancelled", "2026-10-06 22:32:00", source = "demo")
-            Result.success(demoCancelled)
+            Result.failure(e)
         }
     }
 }

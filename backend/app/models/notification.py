@@ -10,8 +10,8 @@ class Notification(Base):
     accident_id = Column(Integer, ForeignKey("accidents.id", ondelete="CASCADE"), nullable=False, index=True)
     recipient_phone = Column(String(20), nullable=False)
     message_body = Column(Text, nullable=False)
-    status = Column(String(30), nullable=False, default="sent")
-    sent_at = Column(DateTime, default=datetime.utcnow)
+    status = Column(String(30), nullable=False, default="queued")
+    sent_at = Column(DateTime, nullable=True)
 
     # Relationship
     accident = relationship("Accident", back_populates="notifications")

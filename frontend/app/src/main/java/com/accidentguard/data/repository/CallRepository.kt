@@ -31,7 +31,8 @@ class CallRepository(private val apiService: ApiService) {
     suspend fun discoverActiveSession(
         authHeader: String,
         maxRetries: Int = 5,
-        initialDelay: Long = 2000
+        initialDelay: Long = 2000,
+        accidentId: Long? = null
     ): EmergencyCallSession? {
 
         var currentDelay = initialDelay
@@ -51,7 +52,7 @@ class CallRepository(private val apiService: ApiService) {
                     val sessions = response.body()
 
                     val activeSession = sessions?.firstOrNull { session ->
-                        session.status.uppercase() in activeCallStatuses
+                        (accidentId == null || session.accidentId.toLong() == accidentId) && session.status.uppercase() in activeCallStatuses
                     }
 
                     if (activeSession != null) {

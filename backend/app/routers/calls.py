@@ -133,6 +133,10 @@ def accept_call(
                 status_code=404,
             )
 
+        db.refresh(session)
+        if session.status not in ("CONNECTING", "CONNECTED") or session.winning_contact_user_id != current_user.id:
+            return error_response("CONFLICT", "Session no longer joinable", 409)
+
         token = livekit_service.generate_token(
             room_name=session.livekit_room_name,
             participant_identity=str(current_user.id),
@@ -208,12 +212,7 @@ def get_call_token(
             detail="Call session not found",
         )
 
-    if session.status in [
-        "ENDED",
-        "CANCELLED",
-        "FAILED",
-        "EXPIRED",
-    ]:
+    if session.status not in ("RINGING", "CONNECTING", "CONNECTED"):
         raise HTTPException(
             status_code=400,
             detail=f"Call session is in a terminal state: {session.status}",
@@ -283,6 +282,14 @@ async def end_call(
                 detail="Not authorized to end this call",
             )
 
+        # Late client cleanup must not rewrite why the session terminated.
+        if session.status in ("ALL_CONTACTS_UNREACHABLE", "ENDED", "CANCELLED", "EXPIRED", "FAILED"):
+            return success_response(
+                data={"session_id": session_id, "status": session.status, "already_ended": True,
+                      "livekit_removed": False, "remote_notification_sent": False},
+                message="Call is already closed",
+            )
+
         # 3. Identify the remote participant.
         if current_user.id == session.victim_user_id:
             remote_user_id = session.winning_contact_user_id
@@ -319,38 +326,35 @@ async def end_call(
             else None
         )
 
-        # 5. Update database only if not already ended.
-        already_ended = session.status == "ENDED"
+        # 5. Close the active session.
+        ended_time = datetime.utcnow()
 
-        if not already_ended:
-            ended_time = datetime.utcnow()
-
-            participants = (
-                db.query(CallParticipant)
-                .filter(
-                    CallParticipant.session_id == session_id
-                )
-                .with_for_update()
-                .all()
+        participants = (
+            db.query(CallParticipant)
+            .filter(
+                CallParticipant.session_id == session_id
             )
+            .with_for_update()
+            .all()
+        )
 
-            for participant in participants:
+        for participant in participants:
 
-                if participant.status in [
-                    "ACCEPTED",
-                    "CONNECTED",
-                    "PENDING",
-                ]:
-                    participant.status = "DISCONNECTED"
-                    participant.left_at = ended_time
+            if participant.status in [
+                "ACCEPTED",
+                "CONNECTED",
+                "PENDING",
+            ]:
+                participant.status = "DISCONNECTED"
+                participant.left_at = ended_time
 
-                elif participant.status == "RINGING":
-                    participant.status = "MISSED"
+            elif participant.status == "RINGING":
+                participant.status = "MISSED"
 
-            session.status = "ENDED"
-            session.ended_at = ended_time
+        session.status = "ENDED"
+        session.ended_at = ended_time
 
-            db.commit()
+        db.commit()
 
         # 6. Remove remote participant from LiveKit.
         livekit_removed = False
@@ -379,7 +383,7 @@ async def end_call(
             data={
                 "session_id": session_id,
                 "status": "ENDED",
-                "already_ended": already_ended,
+                "already_ended": False,
                 "livekit_removed": livekit_removed,
                 "remote_notification_sent": notification_sent,
             },

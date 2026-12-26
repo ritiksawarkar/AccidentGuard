@@ -2,11 +2,22 @@
 from pathlib import Path
 from typing import Optional
 
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
 
 class Settings(BaseSettings):
+    # No provider is contacted until its own configuration is complete.
+    ROUTING_PROVIDER: str = "ors"
+    ROUTING_CACHE_RETENTION_SECONDS: int = Field(3600, ge=300, le=86400)
+    ORS_API_URL: Optional[str] = None
+    ORS_API_KEY: Optional[SecretStr] = Field(default=None, repr=False)
+    ORS_RATE_LIMIT_PER_MINUTE: int = Field(40, ge=0)
+    ORS_DAILY_REQUEST_LIMIT: int = Field(2000, ge=0)
+    # Optional OSRM base URL, only used when explicitly selected.
+    ROUTING_PROVIDER_URL: str | None = None
+
     APP_NAME: str = "AccidentGuard API"
     APP_VERSION: str = "1.0.0"
     DEBUG: bool = False

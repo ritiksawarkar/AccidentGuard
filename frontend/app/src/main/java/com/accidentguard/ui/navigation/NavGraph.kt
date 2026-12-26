@@ -489,11 +489,11 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
             arguments = listOf(
                 navArgument("accidentId") {
                     type = NavType.StringType
-                    defaultValue = "ACC-2025-0342"
+                    defaultValue = ""
                 }
             )
         ) { backStackEntry ->
-            val accidentId = backStackEntry.arguments?.getString("accidentId") ?: "ACC-2025-0342"
+            val accidentId = backStackEntry.arguments?.getString("accidentId") ?: ""
             EmergencyTimelineScreen(navController, accidentId)
         }
 
@@ -502,11 +502,11 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
             arguments = listOf(
                 navArgument("accidentId") {
                     type = NavType.StringType
-                    defaultValue = "ACC-2025-0342"
+                    defaultValue = ""
                 }
             )
         ) { backStackEntry ->
-            val accidentId = backStackEntry.arguments?.getString("accidentId") ?: "ACC-2025-0342"
+            val accidentId = backStackEntry.arguments?.getString("accidentId") ?: ""
             HospitalResponseScreen(navController, accidentId)
         }
 
@@ -515,11 +515,11 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
             arguments = listOf(
                 navArgument("accidentId") {
                     type = NavType.StringType
-                    defaultValue = "ACC-2025-0342"
+                    defaultValue = ""
                 }
             )
         ) { backStackEntry ->
-            val accidentId = backStackEntry.arguments?.getString("accidentId") ?: "ACC-2025-0342"
+            val accidentId = backStackEntry.arguments?.getString("accidentId") ?: ""
             AmbulanceTrackingScreen(navController, accidentId)
         }
 
@@ -528,11 +528,11 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
             arguments = listOf(
                 navArgument("accidentId") {
                     type = NavType.StringType
-                    defaultValue = "ACC-2025-0342"
+                    defaultValue = ""
                 }
             )
         ) { backStackEntry ->
-            val accidentId = backStackEntry.arguments?.getString("accidentId") ?: "ACC-2025-0342"
+            val accidentId = backStackEntry.arguments?.getString("accidentId") ?: ""
             AdmissionStatusScreen(navController, accidentId)
         }
 

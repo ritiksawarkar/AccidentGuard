@@ -11,19 +11,20 @@ import com.accidentguard.data.repository.VehicleRepository
 import com.accidentguard.data.service.CallService
 import com.accidentguard.data.sync.LiveSyncHub
 import com.accidentguard.ui.notification.NotificationHelper
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 data class CrashAlertState(
+    val vehicles: List<com.accidentguard.data.model.Vehicle> = emptyList(),
+    val selectedId: Long? = null,
+    val loadingVehicles: Boolean = true,
+    val isCancelling: Boolean = false,
     val isCrashDetected: Boolean = false,
     val vehicleName: String = "Vehicle",
     val crashTime: String = "Just now",
-    val locationStr: String = "Live GPS Location",
-    val impactG: Float = 4.8f,
-    val countdownSeconds: Int = 10,
+    val locationStr: String = "Phone GPS unavailable",
+    val impactG: Float? = null,
     val alertStatusMessage: String = "System monitoring vehicle",
     val isCancelled: Boolean = false,
     val isSending: Boolean = false,
@@ -41,69 +42,43 @@ class CrashViewModel(application: Application) : AndroidViewModel(application) {
     private val accidentRepo = AccidentRepository()
     private val callRepo = CallRepository(com.accidentguard.data.api.RetrofitClient.apiService)
     private val notificationHelper = NotificationHelper(application)
-    private var timerJob: Job? = null
-
     private val _uiState = MutableStateFlow(CrashAlertState())
     val uiState: StateFlow<CrashAlertState> = _uiState
 
-    fun triggerSimulatedCrash() {
-        if (_uiState.value.isSending || _uiState.value.isSent) return
-        timerJob?.cancel()
-        val (lat, lon) = LiveSyncHub.userLocation.value
-        val locFormatted = if (lat != 0.0 || lon != 0.0) {
-            String.format(java.util.Locale.US, "%.4f, %.4f", lat, lon)
-        } else {
-            "GPS Coordinates Unavailable"
-        }
+    private var pendingRequest: AccidentCreateRequest? = null
 
-        _uiState.value = CrashAlertState(
-            isCrashDetected = true,
-            vehicleName = "Active Vehicle",
-            crashTime = "Just Now",
-            locationStr = locFormatted,
-            impactG = 5.2f,
-            countdownSeconds = 10,
-            alertStatusMessage = "SOS activated. Reporting emergency in 10s...",
-            isCancelled = false,
-            isSending = false,
-            isSent = false,
-            errorMessage = null
-        )
+    init { loadVehicles() }
 
-        notificationHelper.showNotification(
-            "EMERGENCY SOS COUNTDOWN",
-            "Emergency alert will dispatch in 10 seconds unless cancelled.",
-            isCritical = true
-        )
-
-        timerJob = viewModelScope.launch {
-            for (sec in 9 downTo 0) {
-                delay(1000)
-                if (_uiState.value.isCancelled || _uiState.value.isSending || _uiState.value.isSent) return@launch
-                _uiState.value = _uiState.value.copy(
-                    countdownSeconds = sec,
-                    alertStatusMessage = if (sec > 0) {
-                        "Dispatching emergency alert in $sec seconds..."
-                    } else {
-                        "Transmitting emergency alert..."
-                    }
-                )
-            }
-            if (!_uiState.value.isCancelled && !_uiState.value.isSent) {
-                dispatchEmergencyReport()
-            }
+    fun loadVehicles() {
+        val token = tokenManager.getAuthToken() ?: ""
+        _uiState.value = _uiState.value.copy(loadingVehicles = true, errorMessage = null)
+        viewModelScope.launch {
+            val result = vehicleRepo.getVehicles(token)
+            val vehicles = result.getOrNull().orEmpty()
+            _uiState.value = _uiState.value.copy(
+                vehicles = vehicles, loadingVehicles = false,
+                errorMessage = when {
+                    result.isFailure -> "Unable to load registered vehicles. Retry."
+                    vehicles.isEmpty() -> "Register a vehicle before sending SOS."
+                    else -> null
+                }
+            )
         }
     }
 
+    fun selectVehicle(id: Long) {
+        if (pendingRequest == null && !_uiState.value.isSending)
+            _uiState.value = _uiState.value.copy(selectedId = id, isCancelled = false)
+    }
+
     fun sendImmediateEmergencyAlert() {
+        if (_uiState.value.selectedId == null) return
         if (_uiState.value.isSending || _uiState.value.isSent) return
-        timerJob?.cancel()
-        if (!_uiState.value.isCrashDetected) {
-            _uiState.value = _uiState.value.copy(
-                isCrashDetected = true,
-                isCancelled = false
-            )
-        }
+        _uiState.value = _uiState.value.copy(
+            isCrashDetected = true,
+            isCancelled = false,
+            alertStatusMessage = "Sending user-initiated emergency alert..."
+        )
         viewModelScope.launch {
             dispatchEmergencyReport()
         }
@@ -114,7 +89,7 @@ class CrashViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = _uiState.value.copy(
             isSending = true,
             errorMessage = null,
-            alertStatusMessage = "Transmitting SOS to backend & hospitals..."
+            alertStatusMessage = "Submitting SOS to the server..."
         )
 
         val token = tokenManager.getAuthToken() ?: ""
@@ -128,28 +103,48 @@ class CrashViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val (liveLat, liveLon) = LiveSyncHub.userLocation.value
-        val activeVehicleRes = vehicleRepo.getVehicles(token)
-        val firstVehicle = activeVehicleRes.getOrNull()?.firstOrNull()
-        val activeVehicleId = firstVehicle?.id ?: 2L
-        val vehicleName = firstVehicle?.name ?: _uiState.value.vehicleName
-        val vehicleNum = firstVehicle?.vehicleNumber ?: "Registered Vehicle"
-
-        val reportRequest = AccidentCreateRequest(
-            vehicleId = activeVehicleId,
-            latitude = liveLat,
-            longitude = liveLon,
-            impactG = _uiState.value.impactG
-        )
+        val vehicle = _uiState.value.vehicles.find { it.id == _uiState.value.selectedId }
+        if (vehicle == null) {
+            _uiState.value = _uiState.value.copy(isSending = false, errorMessage = "Select a registered vehicle")
+            return
+        }
+        val vehicleName = vehicle.name
+        val vehicleNum = vehicle.vehicleNumber
+        val app = getApplication<Application>()
+        val permitted = listOf(android.Manifest.permission.ACCESS_FINE_LOCATION,
+            android.Manifest.permission.ACCESS_COARSE_LOCATION).any {
+            app.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        val fix = if (permitted) LiveSyncHub.freshPhoneFix() else null
+        val reportRequest = pendingRequest ?: AccidentCreateRequest(
+            vehicleId = vehicle.id, requestId = java.util.UUID.randomUUID().toString(),
+            locationSource = if (fix != null) "phone" else null,
+            latitude = fix?.first, longitude = fix?.second, impactG = null
+        ).also { pendingRequest = it }
+        _uiState.value = _uiState.value.copy(vehicleName = vehicleName, locationStr =
+            if (reportRequest.latitude != null) "Phone GPS: ${reportRequest.latitude}, ${reportRequest.longitude}"
+            else "Phone GPS unavailable")
 
         val reportResult = accidentRepo.reportAccident(token, reportRequest)
+        if (tokenManager.getAuthToken() != token) return
         reportResult.onSuccess { accident ->
+            if (accident.id <= 0 || accident.vehicleId != reportRequest.vehicleId || accident.requestId != reportRequest.requestId) {
+                _uiState.value = _uiState.value.copy(isSending = false, errorMessage = "Response did not match this SOS", alertStatusMessage = "Submission unconfirmed")
+                return@onSuccess
+            }
+            if (accident.status == "cancelled") {
+                pendingRequest = null
+                _uiState.value = CrashAlertState(isCancelled = true, alertStatusMessage = "Server confirmed cancellation.")
+                loadVehicles()
+                return@onSuccess
+            }
             android.util.Log.d("CrashViewModel", "Accident reported successfully. ID: ${accident.id}")
             LiveSyncHub.reportUserEmergency(
-                emergencyId = "ACC-LIVE-${accident.id}",
+                emergencyId = accident.id.toString(),
+                dateTime = "${accident.dateStr}, ${accident.timeStr}",
                 backendAccidentId = accident.id,
-                victimName = tokenManager.getUserName().ifBlank { "Driver" },
-                victimPhone = tokenManager.getUserPhone().ifBlank { "N/A" },
+                victimName = tokenManager.getUserName(),
+                victimPhone = tokenManager.getUserPhone(),
                 vehicleName = vehicleName,
                 vehicleNumber = vehicleNum,
                 latitude = accident.latitude,
@@ -161,7 +156,7 @@ class CrashViewModel(application: Application) : AndroidViewModel(application) {
                 isSent = true,
                 errorMessage = null,
                 vehicleName = vehicleName,
-                alertStatusMessage = "Emergency confirmed by backend & synced with hospitals.",
+                alertStatusMessage = "Server recorded SOS. Delivery to contacts is unconfirmed.",
                 reportedAccidentId = accident.id,
                 activeCallSessionId = accident.callSessionId,
                 livekitToken = accident.livekitToken,
@@ -185,32 +180,38 @@ class CrashViewModel(application: Application) : AndroidViewModel(application) {
                 isSending = false,
                 isSent = false,
                 errorMessage = err.message ?: "Unable to reach emergency server. Please retry.",
-                alertStatusMessage = "Dispatch failed: ${err.message ?: "Network error"}"
+                alertStatusMessage = "Submission unconfirmed. Retry to check this same SOS."
             )
         }
     }
 
     fun cancelEmergencyAlert() {
-        timerJob?.cancel()
-        val token = tokenManager.getAuthToken() ?: ""
-        val accidentId = _uiState.value.reportedAccidentId
-
+        val state = _uiState.value
+        if (state.isSending || state.isCancelling) return
+        val id = state.reportedAccidentId
+        if (id == null) {
+            val message = if (pendingRequest == null) "Unsent SOS dismissed."
+                else "Submission uncertain. Retry this SOS before requesting cancellation."
+            _uiState.value = state.copy(errorMessage = message, alertStatusMessage = message)
+            return
+        }
+        val token = tokenManager.getAuthToken()
+        if (token.isNullOrBlank()) {
+            _uiState.value = state.copy(errorMessage = "Sign in to cancel. Cancellation is unconfirmed.")
+            return
+        }
+        _uiState.value = state.copy(isCancelling = true, errorMessage = null, alertStatusMessage = "Requesting cancellation...")
         viewModelScope.launch {
-            if (accidentId != null && token.isNotBlank()) {
-                accidentRepo.cancelAlert(token, accidentId)
-                LiveSyncHub.cancelUserEmergency(backendAccidentId = accidentId)
+            val response = accidentRepo.cancelAlert(token, id).getOrNull()
+            if (token != tokenManager.getAuthToken()) return@launch
+            if (response?.id == id && response.status == "cancelled") {
+                LiveSyncHub.cancelUserEmergency(backendAccidentId = id)
+                pendingRequest = null
+                _uiState.value = CrashAlertState(isCancelled = true, alertStatusMessage = "Server confirmed cancellation.")
+                loadVehicles()
             } else {
-                LiveSyncHub.cancelUserEmergency(emergencyId = LiveSyncHub.latestActiveForUser()?.emergencyId)
+                _uiState.value = state.copy(errorMessage = "Server did not confirm cancellation. Please retry.")
             }
-
-            _uiState.value = _uiState.value.copy(
-                isCancelled = true,
-                isCrashDetected = false,
-                isSending = false,
-                errorMessage = null,
-                alertStatusMessage = "Emergency alert cancelled."
-            )
-            notificationHelper.showNotification("Alert Cancelled", "Emergency SOS was cancelled by the user.")
         }
     }
 
@@ -218,11 +219,12 @@ class CrashViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val activeSession = callRepo.discoverActiveSession(
                 authHeader = "Bearer $token",
+                accidentId = _uiState.value.reportedAccidentId ?: return@launch,
                 maxRetries = 10,
                 initialDelay = 2000
             )
 
-            if (activeSession != null && !_uiState.value.isCancelled) {
+            if (activeSession != null && !_uiState.value.isCancelled && !_uiState.value.isCancelling && activeSession.accidentId.toLong() == _uiState.value.reportedAccidentId) {
                 _uiState.value = _uiState.value.copy(
                     activeCallSessionId = activeSession.id,
                     alertStatusMessage = "Emergency session active. Connecting..."
@@ -239,7 +241,6 @@ class CrashViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetToNormal() {
-        timerJob?.cancel()
         _uiState.value = CrashAlertState()
     }
 }

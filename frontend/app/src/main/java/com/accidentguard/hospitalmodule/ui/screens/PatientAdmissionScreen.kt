@@ -99,7 +99,6 @@ fun PatientAdmissionScreen(
         mutableStateOf(
             when {
                 !initialEmergencyId.isNullOrBlank() -> initialEmergencyId
-                emergencyIds.isNotEmpty() -> emergencyIds.first()
                 else -> ""
             }
         )
@@ -118,9 +117,9 @@ fun PatientAdmissionScreen(
     }
     var injuryDescription by remember { mutableStateOf("") }
     var medicalCondition by remember(matchedEmergency?.severity) {
-        mutableStateOf(matchedEmergency?.severity?.label?.let { "$it Trauma" } ?: "")
+        mutableStateOf("")
     }
-    var admissionPriority by remember { mutableStateOf(AdmissionPriority.URGENT) }
+    var admissionPriority by remember { mutableStateOf(AdmissionPriority.UNKNOWN) }
     var admissionDateTime by remember { mutableStateOf(defaultDateTime) }
     var notes by remember { mutableStateOf("") }
 
@@ -239,7 +238,7 @@ fun PatientAdmissionScreen(
 
                 if (matchedEmergency != null) {
                     Text(
-                        text = "Accident Details: ${matchedEmergency.location} • Impact ${matchedEmergency.impactG}G • Vehicle: ${matchedEmergency.vehicleName ?: "N/A"} (${matchedEmergency.vehicleNumber ?: "N/A"})",
+                        text = "Accident Details: ${matchedEmergency.location} • Impact ${matchedEmergency.impactG?.let { "$it G" } ?: "unavailable"} • Vehicle: ${matchedEmergency.vehicleName ?: "N/A"} (${matchedEmergency.vehicleNumber ?: "N/A"})",
                         fontSize = 12.sp,
                         color = TextSecondary
                     )
@@ -361,7 +360,7 @@ fun PatientAdmissionScreen(
                     enabled = !isActionLoading,
                     onClick = {
                         var valid = true
-                        if (selectedEmergencyId.isBlank()) {
+                        if (matchedEmergency == null) {
                             emergencyError = "Select a valid emergency ID"
                             valid = false
                         }

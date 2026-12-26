@@ -159,13 +159,20 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         phone: String,
         address: String,
         city: String,
+        latitude: Double,
+        longitude: Double,
         totalAmbulances: Int,
+        availableAmbulances: Int?,
         pass: String,
         confirmPass: String,
         termsAccepted: Boolean
     ) {
         if (name.isBlank() || email.isBlank() || phone.isBlank() || address.isBlank() || city.isBlank() || pass.isBlank()) {
             _uiState.value = AuthUiState.Error("All fields are required")
+            return
+        }
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) {
+            _uiState.value = AuthUiState.Error("Enter valid hospital coordinates")
             return
         }
         if (pass != confirmPass) {
@@ -186,7 +193,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 pass = pass,
                 address = address,
                 city = city,
-                totalAmbulances = totalAmbulances
+                latitude = latitude,
+                longitude = longitude,
+                totalAmbulances = totalAmbulances,
+                availableAmbulances = availableAmbulances
             )
             result.onSuccess {
                 _uiState.value = AuthUiState.Success("Hospital unit registered successfully!", role = "hospital")

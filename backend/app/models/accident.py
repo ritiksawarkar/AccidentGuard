@@ -8,12 +8,14 @@ class Accident(Base):
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="CASCADE"), nullable=False, index=True)
+    request_id = Column(String(36), nullable=True, unique=True)
+    location_source = Column(String(12), nullable=True)
     date_str = Column(String(30), nullable=False)
     time_str = Column(String(30), nullable=False)
-    latitude = Column(Float, nullable=False)
-    longitude = Column(Float, nullable=False)
-    impact_g = Column(Float, nullable=False)
-    status = Column(String(50), nullable=False, default="emergency_sent")
+    latitude = Column(Float, nullable=True)
+    longitude = Column(Float, nullable=True)
+    impact_g = Column(Float, nullable=True)
+    status = Column(String(50), nullable=False, default="pending")
     timestamp = Column(DateTime, default=datetime.utcnow, index=True)
 
     # Relationships

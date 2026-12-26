@@ -327,7 +327,7 @@ fun EmergencyContactsScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Verified contacts receive crash notifications and live GPS location when SOS is confirmed.",
+                                text = "Alerts are attempted for consenting contacts. GPS is included when available.",
                                 color = colors.textSecondary,
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp
