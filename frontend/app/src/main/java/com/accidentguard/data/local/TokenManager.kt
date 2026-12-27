@@ -4,12 +4,15 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.accidentguard.data.api.RetrofitClient
 import com.accidentguard.data.model.Hospital
+import com.accidentguard.data.service.LocationService
+import com.accidentguard.data.sync.LiveSyncHub
 
 /**
  * Manages JWT tokens, user sessions, and server configuration.
  * Note: Migration to EncryptedSharedPreferences is planned for improved security.
  */
 class TokenManager(context: Context) {
+    private val app = context.applicationContext
     private val prefs: SharedPreferences = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
     init {
@@ -39,6 +42,26 @@ class TokenManager(context: Context) {
         private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
         private const val KEY_2FA_ENABLED = "two_fa_enabled"
         private const val KEY_LAST_LOGIN_TIME = "last_login_time"
+
+        internal fun hasUserSession(context: Context): Boolean {
+            val saved = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            return !LiveSyncHub.accessRejected && saved.getString(KEY_USER_ROLE, null) == "user" &&
+                !saved.getString(KEY_JWT_TOKEN, null).isNullOrBlank()
+        }
+    }
+
+    // All login, logout, role and server changes share this boundary. Invalidate
+    // the callback owner before announcing the new session to map observers.
+    fun loginInstance(): String = prefs.getString("login_instance", null) ?: java.util.UUID.randomUUID().toString()
+        .also { prefs.edit().putString("login_instance", it).apply() }
+
+    fun installation(): String = prefs.getString("installation", null) ?: java.util.UUID.randomUUID().toString()
+        .also { prefs.edit().putString("installation", it).apply() }
+
+    private fun invalidateSession() {
+        prefs.edit().putString("login_instance", java.util.UUID.randomUUID().toString()).apply()
+        LocationService.endSession(app)
+        LiveSyncHub.clear()
     }
 
     // --------------------------------------------------
@@ -82,7 +105,7 @@ class TokenManager(context: Context) {
         val formattedUrl = normalizeServerUrl(url)
 
         if (formattedUrl.isNotEmpty()) {
-            if (formattedUrl != getServerUrl()) com.accidentguard.data.sync.LiveSyncHub.clear()
+            if (formattedUrl != getServerUrl()) clear()
             prefs.edit()
                 .putString(KEY_SERVER_URL, formattedUrl)
                 .apply()
@@ -105,6 +128,7 @@ class TokenManager(context: Context) {
         ) {
             formatted = "https://$formatted"
         }
+
 
         // Basic host validation
         val hostPart = formatted.substringAfter("://").substringBefore("/")
@@ -137,16 +161,20 @@ class TokenManager(context: Context) {
         phone: String = "",
         userId: Long = 0
     ) {
-        com.accidentguard.data.sync.LiveSyncHub.clear()
         prefs.edit()
             .putString(KEY_JWT_TOKEN, token)
             .putString(KEY_USER_ROLE, "user")
+            .remove(KEY_HOSPITAL_CITY)
+            .remove(KEY_HOSPITAL_ADDRESS)
+            .remove(KEY_HOSPITAL_TOTAL_AMB)
+            .remove(KEY_HOSPITAL_AVAIL_AMB)
             .putString(KEY_USER_NAME, userName)
             .putString(KEY_USER_EMAIL, email)
             .putString(KEY_USER_PHONE, phone)
             .putLong(KEY_USER_ID, userId)
             .putLong(KEY_LAST_LOGIN_TIME, System.currentTimeMillis())
             .apply()
+        invalidateSession()
     }
 
     // --------------------------------------------------
@@ -157,7 +185,6 @@ class TokenManager(context: Context) {
         token: String,
         hospital: Hospital
     ) {
-        com.accidentguard.data.sync.LiveSyncHub.clear()
         prefs.edit()
             .putString(KEY_JWT_TOKEN, token)
             .putString(KEY_USER_ROLE, "hospital")
@@ -171,6 +198,7 @@ class TokenManager(context: Context) {
             .remove(KEY_HOSPITAL_AVAIL_AMB)
             .putLong(KEY_LAST_LOGIN_TIME, System.currentTimeMillis())
             .apply()
+        invalidateSession()
     }
 
     // --------------------------------------------------
@@ -308,7 +336,6 @@ class TokenManager(context: Context) {
      * Clears authentication session data only, preserving user settings.
      */
     fun clear() {
-        com.accidentguard.data.sync.LiveSyncHub.clear()
         prefs.edit()
             .remove(KEY_JWT_TOKEN)
             .remove(KEY_USER_ROLE)
@@ -322,19 +349,22 @@ class TokenManager(context: Context) {
             .remove(KEY_HOSPITAL_AVAIL_AMB)
             .remove(KEY_LAST_LOGIN_TIME)
             .apply()
+        invalidateSession()
     }
 
     // Legacy method for compatibility if needed
     fun saveToken(token: String) {
-        if (token != getAuthToken()) com.accidentguard.data.sync.LiveSyncHub.clear()
+        if (token == getAuthToken()) return
         prefs.edit().putString(KEY_JWT_TOKEN, token).apply()
+        invalidateSession()
     }
 
     fun getToken(): String? = getAuthToken()
 
     fun saveRole(role: String) {
-        if (role != getUserRole()) com.accidentguard.data.sync.LiveSyncHub.clear()
+        if (role == prefs.getString(KEY_USER_ROLE, null)) return
         prefs.edit().putString(KEY_USER_ROLE, role).apply()
+        invalidateSession()
     }
 
     fun getRole(): String? = getUserRole()

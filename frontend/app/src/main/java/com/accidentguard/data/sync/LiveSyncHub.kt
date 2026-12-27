@@ -55,6 +55,8 @@ object LiveSyncHub {
     val routeSession = _routeSession.asStateFlow()
     private var issued = 0L
     private var applied = 0L
+    var accessRejected = false
+        private set
 
     // History/alert polls can overlap on different back-stack entries. Never
     // apply an older snapshot after a newer response or a session transition.
@@ -64,7 +66,7 @@ object LiveSyncHub {
         if (sequence <= applied) return false
         applied = sequence
         if (error is retrofit2.HttpException && error.code() in listOf(401, 403)) {
-            clear()
+            clear(rejected = true)
             return false
         }
         _routeSession.update { it.copy(offline = error != null) }
@@ -87,12 +89,13 @@ object LiveSyncHub {
         fixTime = 0L
     }
 
-    fun clear() {
+    fun clear(rejected: Boolean = false) {
+        accessRejected = rejected
         applied = ++issued
-        _routeSession.update { RouteSession(it.generation + 1) }
         clearLocation()
         _syncedEmergencies.value = emptyList()
         _lastSyncTimestamp.value = 0L
+        _routeSession.update { RouteSession(it.generation + 1) }
     }
 
     fun freshPhoneFix() = _userLocation.value?.takeIf {

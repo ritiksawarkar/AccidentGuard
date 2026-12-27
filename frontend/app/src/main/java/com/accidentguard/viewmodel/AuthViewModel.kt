@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.accidentguard.data.local.TokenManager
+import com.accidentguard.data.sync.LiveSyncHub
 import com.accidentguard.data.repository.AuthRepository
 import com.accidentguard.data.repository.UnifiedLoginResult
 import com.accidentguard.ui.notification.NotificationHelper
@@ -40,7 +41,13 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.value = AuthUiState.Loading
             val is2FAEnabledLocally = tokenManager.is2FAEnabled()
 
-            when (val result = repo.loginUnified(email.trim(), pass)) {
+            val session = LiveSyncHub.routeSession.value.generation
+            val result = repo.loginUnified(email.trim(), pass)
+            if (session != LiveSyncHub.routeSession.value.generation) {
+                _uiState.value = AuthUiState.Idle
+                return@launch
+            }
+            when (result) {
                 is UnifiedLoginResult.UserSuccess -> {
                     if (is2FAEnabledLocally) {
                         _uiState.value = AuthUiState.Requires2FA(email, "user")

@@ -7,271 +7,234 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.location.Location
 import android.location.LocationManager
-import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.accidentguard.data.service.LocationService
-import com.accidentguard.data.repository.AccidentRepository
-import com.accidentguard.data.repository.HospitalRepository
+import com.accidentguard.data.local.TokenManager
 import com.accidentguard.data.model.Accident
 import com.accidentguard.data.model.Hospital
-import com.accidentguard.data.model.EmergencyAlert
-import com.accidentguard.data.local.TokenManager
+import com.accidentguard.data.repository.AccidentRepository
+import com.accidentguard.data.repository.HospitalRepository
+import com.accidentguard.data.service.*
 import com.accidentguard.data.sync.LiveSyncHub
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import retrofit2.HttpException
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Date
+import java.util.Locale
 
 data class LiveLocationState(
+    val mapEpoch: Long = 0,
+    val retryId: Long = 0,
     val latitude: Double? = null,
     val longitude: Double? = null,
     val speedKmh: Float? = null,
-    val gpsStatus: String = "Locating...",
-    val lastUpdatedText: String = "Never",
-    val isLoading: Boolean = true,
-    val isSafetyLoading: Boolean = false,
-    val safetyErrorMessage: String? = null,
+    val status: PhoneStatus = PhoneStatus.ACQUIRING,
+    val lastUpdatedText: String? = null,
     val isTrackingActive: Boolean = false,
     val accuracy: Float? = null,
     val hasPermission: Boolean = false,
     val hasAudioPermission: Boolean = false,
     val isGpsEnabled: Boolean = false,
-    val accidents: List<Accident> = emptyList(),
-    val hospitals: List<Hospital> = emptyList(),
-    val emergencyAlerts: List<EmergencyAlert> = emptyList(),
-    val accidentOverlayCount: Int = 0,
-    val hospitalOverlayCount: Int = 0,
-    val alertOverlayCount: Int = 0,
-    val osmHospitalOverlayCount: Int = 0
+    val isSafetyLoading: Boolean = false,
+    val historyError: String? = null,
+    val nearbyError: String? = null,
+    val accidents: List<Accident>? = null,
+    val hospitals: List<Hospital>? = null
 )
 
 class LocationViewModel(application: Application) : AndroidViewModel(application) {
     private val context = application
-    private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     private val tokenManager = TokenManager(context)
     private val accidentRepository = AccidentRepository()
     private val hospitalRepository = HospitalRepository()
-
     private val _uiState = MutableStateFlow(LiveLocationState())
-    val uiState: StateFlow<LiveLocationState> = _uiState
+    val uiState = _uiState.asStateFlow()
+    private val clockFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
-    // Receiver to detect GPS toggle changes in real-time
+    private var mapVisible = false
+    private var generation = LiveSyncHub.routeSession.value.generation
+    private var trackingEpoch = LocationService.tracking.value.epoch
+    private var policy = MapRefreshPolicy()
+    private var refresh: Job? = null
+    private var deferred: Job? = null
+
     private val gpsReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == LocationManager.PROVIDERS_CHANGED_ACTION) {
-                checkRequirements()
-            }
-        }
+        override fun onReceive(context: Context?, intent: Intent?) = checkRequirements()
     }
 
     init {
         checkRequirements()
-        observeLocationUpdates()
-        fetchSafetyData()
-
-        // Register receiver for location provider changes
-        val filter = IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION)
-        context.registerReceiver(gpsReceiver, filter)
-    }
-
-    fun fetchSafetyData(force: Boolean = false) {
-        val token = tokenManager.getAuthToken()
-        android.util.Log.d("LocationViewModel", "fetchSafetyData: Starting fetch. Token available: ${token != null}")
-        
-        if (token == null) {
-            android.util.Log.w("LocationViewModel", "fetchSafetyData: No authentication token found")
-            _uiState.value = _uiState.value.copy(safetyErrorMessage = "Not authenticated")
-            return
-        }
-
-        // Avoid redundant fetches unless forced
-        if (!force && _uiState.value.isSafetyLoading) {
-            android.util.Log.d("LocationViewModel", "fetchSafetyData: Already loading, skipping")
-            return
-        }
-
-        val currentLat = _uiState.value.latitude
-        val currentLon = _uiState.value.longitude
-
-        _uiState.value = _uiState.value.copy(isSafetyLoading = true, safetyErrorMessage = null)
-
+        ContextCompat.registerReceiver(context, gpsReceiver, IntentFilter().apply {
+            addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+            addAction(LocationManager.MODE_CHANGED_ACTION)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
         viewModelScope.launch {
-            try {
-                // Fetch Accidents
-                accidentRepository.getAccidentHistory(token).onSuccess { list ->
-                    android.util.Log.d("LocationViewModel", "fetchSafetyData: Successfully fetched ${list.size} accidents")
-                    _uiState.value = _uiState.value.copy(
-                        accidents = list,
-                        accidentOverlayCount = list.size
-                    )
-                }.onFailure { e ->
-                    android.util.Log.e("LocationViewModel", "fetchSafetyData: Accident fetch failed: ${e.message}")
-                    _uiState.value = _uiState.value.copy(safetyErrorMessage = "Cached accident records may be stale; refresh failed: ${e.message}")
+            LocationService.tracking.collect { tracking ->
+                showTracking(tracking)
+                if (mapVisible && tracking.fix != null) fetchSafetyData()
+            }
+        }
+        viewModelScope.launch {
+            LiveSyncHub.routeSession.map { it.generation }.distinctUntilChanged().collect { session ->
+                if (session != generation) {
+                    generation = session
+                    discardRequests()
+                    clearRecords(if (LiveSyncHub.accessRejected) "Map access expired. Sign in again." else null)
+                    if (LiveSyncHub.accessRejected && LocationService.tracking.value.registration in
+                        listOf(Registration.STARTING, Registration.REGISTERED)) {
+                        LocationService.endSession(context)
+                    }
+                    checkRequirements()
                 }
-
-                // Fetch Nearby Hospitals
-                if (currentLat != null && currentLon != null) hospitalRepository.getNearbyHospitals(token, currentLat, currentLon).onSuccess { list ->
-                    android.util.Log.d("LocationViewModel", "fetchSafetyData: Successfully fetched ${list.size} hospitals")
-                    val backendHosp = list.count { it.source == "backend" }
-                    val osmHosp = list.count { it.source == "osm" }
-                    _uiState.value = _uiState.value.copy(
-                        hospitals = list,
-                        hospitalOverlayCount = backendHosp,
-                        osmHospitalOverlayCount = osmHosp
-                    )
-                }.onFailure { e ->
-                    android.util.Log.e("LocationViewModel", "fetchSafetyData: Hospital fetch failed: ${e.message}")
-                    _uiState.value = _uiState.value.copy(safetyErrorMessage = "Cached nearby-hospital records may be stale; refresh failed: ${e.message}")
-                }
-                else {
-                    _uiState.value = _uiState.value.copy(
-                        hospitals = emptyList(),
-                        hospitalOverlayCount = 0,
-                        osmHospitalOverlayCount = 0
-                    )
-                }
-
-                // Fetch Hospital Alerts
-                hospitalRepository.getAlerts(token).onSuccess { alerts ->
-                    android.util.Log.d("LocationViewModel", "fetchSafetyData: Successfully fetched ${alerts.size} emergency alerts")
-                    _uiState.value = _uiState.value.copy(
-                        emergencyAlerts = alerts,
-                        alertOverlayCount = alerts.size
-                    )
-                }.onFailure { e ->
-                    android.util.Log.e("LocationViewModel", "fetchSafetyData: Alert fetch failed: ${e.message}")
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("LocationViewModel", "fetchSafetyData: Unexpected error: ${e.message}", e)
-                _uiState.value = _uiState.value.copy(safetyErrorMessage = e.message)
-            } finally {
-                _uiState.value = _uiState.value.copy(isSafetyLoading = false)
             }
         }
     }
 
     fun checkRequirements() {
-        val hasFineLocation = ContextCompat.checkSelfPermission(
-            context, Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
+        LocationService.check(context)
+        showTracking(LocationService.tracking.value)
+    }
 
-        val hasCoarseLocation = ContextCompat.checkSelfPermission(
-            context, Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
+    private fun showTracking(tracking: PhoneTracking) {
+        val reset = tracking.epoch != trackingEpoch
+        if (reset) {
+            trackingEpoch = tracking.epoch
+            // Drop search centers and in-flight nearby results even on a precise
+            // to approximate permission change. Keep same-account history.
+            discardRequests()
+        }
+        val fix = tracking.fix
+        _uiState.update {
+            it.copy(
+                mapEpoch = if (reset) it.mapEpoch + 1 else it.mapEpoch,
+                hospitals = if (reset) null else it.hospitals,
+                nearbyError = if (reset) null else it.nearbyError,
+                isSafetyLoading = !reset && it.isSafetyLoading,
+                hasPermission = tracking.access.permitted,
+                hasAudioPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED,
+                isGpsEnabled = tracking.access.enabled,
+                isTrackingActive = tracking.registration == Registration.REGISTERED,
+                status = if (LiveSyncHub.accessRejected) PhoneStatus.SIGN_IN else tracking.status,
+                latitude = fix?.latitude, longitude = fix?.longitude,
+                accuracy = fix?.accuracy, speedKmh = fix?.speedKmh,
+                lastUpdatedText = tracking.lastMeasurementMs?.takeIf { time -> time > 0 }
+                    ?.let { time -> clockFormat.format(Date(time)) }
+            )
+        }
+    }
 
-        val permissionGranted = hasFineLocation || hasCoarseLocation
+    fun startTracking() = LocationService.check(context, resume = true)
+    fun stopTracking() = LocationService.pause(context)
 
-        val audioPermissionGranted = ContextCompat.checkSelfPermission(
-            context, Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
+    fun onMapStarted() {
+        checkRequirements()
+        mapVisible = true
+        fetchSafetyData()
+    }
 
-        val gpsEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            locationManager.isLocationEnabled
-        } else {
+    fun onMapStopped() {
+        mapVisible = false
+        deferred?.cancel()
+        // Leaving the map must not stop foreground safety tracking.
+    }
+
+    private fun discardRequests() {
+        policy = MapRefreshPolicy()
+        refresh?.cancel()
+        deferred?.cancel()
+    }
+
+    private fun clearRecords(message: String? = null) {
+        _uiState.update {
+            it.copy(mapEpoch = it.mapEpoch + 1, accidents = null, hospitals = null,
+                historyError = message, nearbyError = null,
+                isSafetyLoading = false)
+        }
+    }
+
+    fun fetchSafetyData(force: Boolean = false) {
+        // Other destinations use this ViewModel for phone readiness only.
+        if (!mapVisible || generation != LiveSyncHub.routeSession.value.generation) return
+        val token = tokenManager.getAuthToken()
+        if (token.isNullOrBlank() || tokenManager.isHospital() || LiveSyncHub.accessRejected) {
+            clearRecords("Sign in as a user to load map records.")
+            return
+        }
+        val gate = policy
+        val now = SystemClock.elapsedRealtime()
+        val fix = LocationService.tracking.value.fix?.takeIf { it.fresh(SystemClock.elapsedRealtimeNanos()) }
+        val request = gate.begin(fix, now, force)
+        if (request == null) {
+            val wait = gate.deferredMs(fix, now)
+            if (wait != null && deferred?.isActive != true) {
+                deferred = viewModelScope.launch {
+                    delay(wait)
+                    fetchSafetyData()
+                }
+            }
+            return
+        }
+        deferred?.cancel()
+        _uiState.update { it.copy(isSafetyLoading = true, retryId = if (force) it.retryId + 1 else it.retryId) }
+        val session = generation
+        val epoch = trackingEpoch
+        fun sameAccount() = gate === policy && session == LiveSyncHub.routeSession.value.generation &&
+            epoch == LocationService.tracking.value.epoch && !LiveSyncHub.accessRejected &&
+            token == tokenManager.getAuthToken() && !tokenManager.isHospital()
+
+        refresh = viewModelScope.launch {
             try {
-                locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
-                locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
-            } catch (e: Exception) {
-                false
+                val history = if (request.history) async { accidentRepository.getAccidentHistory(token) } else null
+                val nearby = request.nearby?.let { point ->
+                    async { hospitalRepository.getNearbyHospitals(token, point.latitude, point.longitude) }
+                }
+                val incidents = history?.await()
+                val hospitals = nearby?.await()
+                ensureActive()
+                if (!sameAccount()) return@launch
+                // Only the protected history endpoint can reject the user session.
+                // A directory outage must never disable local safety tracking.
+                val denied = incidents?.exceptionOrNull() as? HttpException
+                if (denied?.code() in listOf(401, 403)) {
+                    LiveSyncHub.clear(rejected = true)
+                    return@launch
+                }
+                _uiState.update { old ->
+                    old.copy(
+                        accidents = incidents?.getOrNull() ?: old.accidents,
+                        hospitals = hospitals?.getOrNull() ?: old.hospitals,
+                        historyError = when {
+                            incidents == null -> old.historyError
+                            incidents.isSuccess -> null
+                            old.accidents != null -> "Incident refresh failed. Showing saved records."
+                            else -> "Incident records unavailable."
+                        },
+                        nearbyError = when {
+                            hospitals == null -> old.nearbyError
+                            hospitals.isSuccess -> null
+                            old.hospitals != null -> "Hospital refresh failed. Showing saved records."
+                            else -> "Nearby hospitals unavailable."
+                        }
+                    )
+                }
+            } finally {
+                gate.finish()
+                if (sameAccount()) {
+                    _uiState.update { it.copy(isSafetyLoading = false) }
+                    // A first fix or a significant move may have arrived during the request.
+                    if (isActive && mapVisible) fetchSafetyData()
+                }
             }
         }
-
-        _uiState.value = _uiState.value.copy(
-            hasPermission = permissionGranted,
-            hasAudioPermission = audioPermissionGranted,
-            isGpsEnabled = gpsEnabled,
-            isTrackingActive = LocationService.isTracking
-        )
-
-        if (!permissionGranted || !gpsEnabled) {
-            LiveSyncHub.clearLocation()
-            _uiState.value = _uiState.value.copy(latitude = null, longitude = null, accuracy = null, speedKmh = null)
-        }
-        // Auto-start tracking if requirements are met and not already tracking
-        if (permissionGranted && gpsEnabled && !LocationService.isTracking) {
-            startTracking()
-        } else if ((!permissionGranted || !gpsEnabled) && LocationService.isTracking) {
-            stopTracking()
-        }
-    }
-
-    private fun observeLocationUpdates() {
-        viewModelScope.launch {
-            LocationService.locationFlow.collect { location ->
-                updateStateWithLocation(location)
-            }
-        }
-    }
-
-    private fun updateStateWithLocation(location: Location) {
-        val fixTime = location.elapsedRealtimeNanos / 1_000_000L
-        if (android.os.SystemClock.elapsedRealtime() - fixTime !in 0L..15000L) return
-        val sdf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-        val currentTime = sdf.format(Date())
-
-        val oldLat = _uiState.value.latitude
-        val oldLon = _uiState.value.longitude
-
-        _uiState.value = _uiState.value.copy(
-            latitude = location.latitude,
-            longitude = location.longitude,
-            speedKmh = if (location.hasSpeed()) location.speed * 3.6f else null,
-            accuracy = location.accuracy.takeIf { location.hasAccuracy() },
-            gpsStatus = when {
-                !location.hasAccuracy() -> "Accuracy unavailable"
-                location.accuracy < 15 -> "Live: High Accuracy"
-                location.accuracy < 40 -> "Live: Medium Accuracy"
-                else -> "Live: Low Accuracy"
-            },
-            lastUpdatedText = currentTime,
-            isLoading = false
-        )
-
-        LiveSyncHub.updateUserLocation(location.latitude, location.longitude, fixTime)
-
-        // Refresh safety data if we move more than 500 meters or if data hasn't been loaded
-        val distance = FloatArray(1)
-        val shouldRefresh = if (oldLat != null && oldLon != null) {
-            Location.distanceBetween(oldLat, oldLon, location.latitude, location.longitude, distance)
-            distance[0] > 500
-        } else true
-        val refreshSafetyData = shouldRefresh || (_uiState.value.accidents.isEmpty() && _uiState.value.hospitals.isEmpty())
-        
-        if (refreshSafetyData) {
-            android.util.Log.d("LocationViewModel", "Significant movement (${distance[0]}m) or empty state. Refreshing safety data.")
-            fetchSafetyData()
-        }
-    }
-
-    fun startTracking() {
-        if (_uiState.value.hasPermission && _uiState.value.isGpsEnabled) {
-            val intent = Intent(context, LocationService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
-            _uiState.value = _uiState.value.copy(isTrackingActive = true, isLoading = true)
-        }
-    }
-
-    fun stopTracking() {
-        val intent = Intent(context, LocationService::class.java)
-        context.stopService(intent)
-        _uiState.value = _uiState.value.copy(isTrackingActive = false, gpsStatus = "Tracking Stopped", isLoading = false)
     }
 
     override fun onCleared() {
+        context.unregisterReceiver(gpsReceiver)
         super.onCleared()
-        try {
-            context.unregisterReceiver(gpsReceiver)
-        } catch (e: Exception) {
-            // Receiver might not be registered
-        }
     }
 }

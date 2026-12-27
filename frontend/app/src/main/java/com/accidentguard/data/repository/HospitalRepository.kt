@@ -118,18 +118,20 @@ class HospitalRepository {
 
     suspend fun getNearbyHospitals(token: String, lat: Double, lon: Double): Result<List<Hospital>> = withContext(Dispatchers.IO) {
         try {
-            android.util.Log.d("HospitalRepository", "getNearbyHospitals: Fetching for Lat: $lat, Lon: $lon")
             val response = api.getNearbyHospitals("Bearer $token", lat, lon)
-            if (response.isSuccessful && response.body()?.success == true) {
-                val data = response.body()?.data ?: emptyList()
-                android.util.Log.d("HospitalRepository", "getNearbyHospitals: Success. Received ${data.size} hospitals")
-                Result.success(data.map { it.copy(source = "backend") })
+            if (!response.isSuccessful) return@withContext Result.failure(retrofit2.HttpException(response))
+            if (response.body()?.success == true) {
+                val data = response.body()?.data
+                    ?: return@withContext Result.failure(Exception("Nearby hospital data missing"))
+                // This endpoint returns registered hospitals. Retain any explicit
+                // facility source instead of relabeling third-party results.
+                Result.success(data)
             } else {
-                android.util.Log.e("HospitalRepository", "getNearbyHospitals: API Error: HTTP ${response.code()}")
                 Result.failure(Exception(response.body()?.error?.message ?: "Failed to fetch nearby hospitals"))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            android.util.Log.e("HospitalRepository", "getNearbyHospitals: Exception: ${e.message}")
             Result.failure(e)
         }
     }

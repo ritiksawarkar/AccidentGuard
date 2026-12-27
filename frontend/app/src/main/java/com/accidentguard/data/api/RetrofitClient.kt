@@ -52,7 +52,11 @@ object RetrofitClient {
 
     private val okHttpClient = OkHttpClient.Builder()
         .addInterceptor(authInterceptor)
-        .addInterceptor(loggingInterceptor)
+        .addInterceptor { chain ->
+            if (chain.request().url.encodedPath.contains("/api/hospitals/nearby")) {
+                chain.proceed(chain.request())
+            } else loggingInterceptor.intercept(chain)
+        }
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()

@@ -26,7 +26,7 @@ class UserEmergencySyncViewModel(application: Application) : AndroidViewModel(ap
         viewModelScope.launch {
             while (isActive) {
                 val token = tokenManager.getAuthToken()
-                if (!token.isNullOrBlank() && !tokenManager.isHospital()) {
+                if (!token.isNullOrBlank() && !tokenManager.isHospital() && !LiveSyncHub.accessRejected) {
                     val sequence = LiveSyncHub.beginPoll()
                     val result = accidentRepository.getAccidentHistory(token)
                     if (token == tokenManager.getAuthToken() && LiveSyncHub.acceptPoll(sequence, result.exceptionOrNull())) {

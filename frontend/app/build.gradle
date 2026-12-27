@@ -73,9 +73,7 @@ dependencies {
     // Coroutines
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0'
 
-    // Google Maps
-    implementation 'com.google.maps.android:maps-compose:4.3.3'
-    implementation 'com.google.android.gms:play-services-maps:18.2.0'
+    // Fused phone location. Maps are rendered by OsmDroid.
     implementation 'com.google.android.gms:play-services-location:21.2.0'
 
     // Security

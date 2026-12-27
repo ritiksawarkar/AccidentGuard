@@ -23,6 +23,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 
 import com.accidentguard.data.local.TokenManager
+import com.accidentguard.data.service.LocationService
 import com.accidentguard.hospitalmodule.ui.navigation.HospitalModuleRoot
 import com.accidentguard.ui.accidents.AccidentHistoryScreen
 import com.accidentguard.ui.call.ActiveCallScreen
@@ -75,13 +76,17 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
         val observer = LifecycleEventObserver { _, event ->
 
             if (event == Lifecycle.Event.ON_RESUME) {
+                LocationService.appVisible = true
                 locationViewModel.checkRequirements()
+            } else if (event == Lifecycle.Event.ON_PAUSE) {
+                LocationService.appVisible = false
             }
         }
 
         lifecycleOwner.lifecycle.addObserver(observer)
 
         onDispose {
+            LocationService.appVisible = false
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
@@ -157,30 +162,17 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
         }
     }
 
-    // Determine initial destination.
-    val startDest = if (hasToken) {
-
+    // GPS/provider changes within a session must not replace the running
+    // navigation graph. The screens and lifecycle observer handle recovery.
+    val startDest = remember(hasToken, isHospital, isAppUnlocked) {
         when {
-
-            isBiometricEnabled && !isAppUnlocked ->
-                Screen.BiometricLock.route
-
-            !locationState.hasPermission ||
-                    !locationState.hasAudioPermission ->
-                Screen.PermissionRequired.route
-
-            !locationState.isGpsEnabled ->
-                Screen.GpsRequired.route
-
-            isHospital ->
-                Screen.HospitalDashboard.route
-
-            else ->
-                Screen.Dashboard.route
+            !hasToken -> Screen.Splash.route
+            isBiometricEnabled && !isAppUnlocked -> Screen.BiometricLock.route
+            !locationState.hasPermission || !locationState.hasAudioPermission -> Screen.PermissionRequired.route
+            !locationState.isGpsEnabled -> Screen.GpsRequired.route
+            isHospital -> Screen.HospitalDashboard.route
+            else -> Screen.Dashboard.route
         }
-
-    } else {
-        Screen.Splash.route
     }
 
     NavHost(
@@ -328,6 +320,13 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
         // ---------------------------------------------------------
 
         composable(Screen.Login.route) {
+            // Bottom navigation saves popped tabs, including their ViewModels.
+            // A logout popUpTo alone leaves these available for restoreState.
+            LaunchedEffect(navController) {
+                navController.graph.mapNotNull { it.route }.forEach { route ->
+                    navController.clearBackStack(route)
+                }
+            }
 
             LoginScreen(
                 viewModel = viewModel(),
