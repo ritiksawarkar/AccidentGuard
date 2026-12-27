@@ -59,11 +59,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        activityIntentFlow.value = intent
+        if (savedInstanceState == null) activityIntentFlow.value = intent
 
         createNotificationChannel()
         askNotificationPermission()
-        logFcmToken()
+        com.accidentguard.data.service.CallRuntime.register()
 
         ThemePreferenceManager.syncFromStorage(this)
 
@@ -99,125 +99,32 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
 
         setIntent(intent)
-        Log.d(TAG, "New intent received: ${intent.action}")
 
         activityIntentFlow.value = intent
     }
 
 
-    private fun handleIntent(
-        intent: Intent?,
-        navController: NavHostController
-    ) {
-        if (intent == null) return
-
-        val navigateTo = intent.getStringExtra(EXTRA_NAVIGATE_TO)
-        val sessionId = intent.getIntExtra(EXTRA_SESSION_ID, -1)
-        val autoAccept = intent.getBooleanExtra(EXTRA_AUTO_ACCEPT, false)
-        val victimName = intent.getStringExtra(EXTRA_VICTIM_NAME)
-
-        Log.d(
-            TAG,
-            "Handling intent: destination=$navigateTo, " +
-                    "sessionId=$sessionId, autoAccept=$autoAccept"
-        )
-
-        if (sessionId <= 0) {
-            Log.w(TAG, "Invalid session ID: $sessionId")
-            return
-        }
-
-        val currentEntry = navController.currentBackStackEntry
-        val currentRoute = currentEntry?.destination?.route
-        val currentSessionId =
-            currentEntry?.arguments?.getInt("sessionId", -1) ?: -1
-
-        when (navigateTo) {
-
-            "incoming_call" -> {
-
-                if (
-                    currentRoute?.startsWith("incoming_call/") == true &&
-                    currentSessionId == sessionId
-                ) {
-                    Log.d(TAG, "Incoming call already open")
-                    return
-                }
-
-                try {
-                    navController.navigate(
-                        Screen.IncomingCall.createRoute(
-                            sessionId,
-                            autoAccept,
-                            victimName
-                        )
-                    ) {
-                        launchSingleTop = true
-                    }
-
-                    Log.d(TAG, "Navigated to incoming call: $sessionId")
-
-                } catch (e: Exception) {
-                    Log.e(TAG, "Incoming call navigation failed", e)
-                }
-            }
-
-            "active_call" -> {
-
-                if (
-                    (
-                            currentRoute?.startsWith("active_call/") == true ||
-                                    currentRoute?.startsWith("active_call_transition/") == true
-                            ) &&
-                    currentSessionId == sessionId
-                ) {
-                    Log.d(TAG, "Active call already open")
-                    return
-                }
-
-                try {
-                    navController.navigate(
-                        Screen.ActiveCallTransition.createRoute(
-                            sessionId,
-                            victimName
-                        )
-                    ) {
-                        launchSingleTop = true
-                    }
-
-                    Log.d(
-                        TAG,
-                        "Navigated to active call transition: $sessionId"
-                    )
-
-                } catch (e: Exception) {
-                    Log.e(TAG, "Active call navigation failed", e)
-                }
-            }
-
-            else -> {
-                Log.w(TAG, "Unknown notification destination: $navigateTo")
-            }
+    override fun onResume() {
+        super.onResume()
+        com.accidentguard.data.service.CallRuntime.apply {
+            resumeSync()
+            discover()
         }
     }
 
-
-    private fun logFcmToken() {
-        FirebaseMessaging.getInstance().token
-            .addOnCompleteListener { task ->
-
-                if (!task.isSuccessful) {
-                    Log.w(
-                        TAG,
-                        "Fetching FCM registration token failed",
-                        task.exception
-                    )
-                    return@addOnCompleteListener
-                }
-
-                // Do not print production FCM tokens in logs.
-                Log.d(TAG, "FCM registration token fetched successfully")
-            }
+    private fun handleIntent(intent: Intent, controller: NavHostController) {
+        // The exported launcher cannot supply privileged call actions.
+        if (intent.component?.className != "com.accidentguard.PrivateCallEntry") return
+        val login = com.accidentguard.data.service.CallRuntime.login() ?: return
+        val id = intent.getIntExtra("session_id", -1)
+        if (id <= 0 || intent.getStringExtra("login") != login.instance ||
+            com.accidentguard.data.service.CallRuntime.stopped(id)) return
+        val route = when (intent.action) {
+            "incoming", "answer" -> Screen.IncomingCall.createRoute(id, intent.action == "answer")
+            "active" -> Screen.ActiveCall.createRoute(id)
+            else -> return
+        }
+        controller.navigate(route) { launchSingleTop = true }
     }
 
     private fun createNotificationChannel() {

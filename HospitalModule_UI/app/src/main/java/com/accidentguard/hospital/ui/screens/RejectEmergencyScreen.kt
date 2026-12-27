@@ -61,7 +61,7 @@ fun RejectEmergencyScreen(
     var remarks by remember { mutableStateOf("") }
     var remarksError by remember { mutableStateOf<String?>(null) }
 
-    val emergencyId = emergency?.id ?: "ACC-2025-0342"
+    val emergencyId = emergency?.id ?: "Unavailable"
 
     Scaffold(
         containerColor = BackgroundColor,

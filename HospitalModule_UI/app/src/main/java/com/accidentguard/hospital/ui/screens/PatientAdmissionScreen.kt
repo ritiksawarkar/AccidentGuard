@@ -83,7 +83,7 @@ fun PatientAdmissionScreen(
     onNavigateToAdmissions: () -> Unit
 ) {
     val emergencyIds = remember(emergencies) {
-        emergencies.map { it.id }.ifEmpty { listOf("ACC-2025-0342") }
+        emergencies.map { it.id }
     }
     val defaultDateTime = remember {
         SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date())
@@ -91,7 +91,7 @@ fun PatientAdmissionScreen(
 
     var selectedEmergencyId by remember(initialEmergencyId) {
         mutableStateOf(
-            if (!initialEmergencyId.isNullOrBlank()) initialEmergencyId else emergencyIds.first()
+            if (!initialEmergencyId.isNullOrBlank()) initialEmergencyId else ""
         )
     }
     var patientName by remember { mutableStateOf("") }
@@ -111,7 +111,7 @@ fun PatientAdmissionScreen(
     var nameError by remember { mutableStateOf<String?>(null) }
     var ageError by remember { mutableStateOf<String?>(null) }
     var injuryError by remember { mutableStateOf<String?>(null) }
-    var showSuccessDialog by remember { mutableStateOf(false) }
+    var showUnavailableDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = BackgroundColor,
@@ -426,18 +426,7 @@ fun PatientAdmissionScreen(
                         valid = false
                     }
                     if (valid && parsedAge != null) {
-                        onSaveAdmission(
-                            selectedEmergencyId,
-                            patientName,
-                            parsedAge,
-                            gender,
-                            injuryInfo,
-                            admissionDateTime,
-                            admissionType,
-                            admissionStatus,
-                            notes
-                        )
-                        showSuccessDialog = true
+                        showUnavailableDialog = true
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -445,42 +434,12 @@ fun PatientAdmissionScreen(
         }
     }
 
-    if (showSuccessDialog) {
+    if (showUnavailableDialog) {
         AlertDialog(
-            onDismissRequest = {
-                showSuccessDialog = false
-                onNavigateToAdmissions()
-            },
-            containerColor = White,
-            icon = {
-                Icon(
-                    imageVector = Icons.Filled.CheckCircle,
-                    contentDescription = null,
-                    tint = SuccessGreen
-                )
-            },
-            title = {
-                Text(
-                    text = "Patient Admitted",
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary
-                )
-            },
-            text = {
-                Text(
-                    text = "${patientName.trim()} has been saved under $selectedEmergencyId (${admissionStatus.label}).",
-                    fontSize = 14.sp,
-                    color = TextSecondary
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showSuccessDialog = false
-                    onNavigateToAdmissions()
-                }) {
-                    Text("View Admissions", color = PrimaryPurple, fontWeight = FontWeight.Bold)
-                }
-            }
+            onDismissRequest = { showUnavailableDialog = false },
+            title = { Text("Backend unavailable") },
+            text = { Text("Standalone mode cannot save this change. Nothing was submitted.") },
+            confirmButton = { TextButton(onClick = { showUnavailableDialog = false }) { Text("Close") } }
         )
     }
 }

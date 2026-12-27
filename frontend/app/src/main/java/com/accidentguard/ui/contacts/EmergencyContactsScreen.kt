@@ -3,6 +3,8 @@ package com.accidentguard.ui.contacts
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,6 +42,7 @@ fun EmergencyContactsScreen(
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
 
+    var pairing by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var newPhone by remember { mutableStateOf("") }
@@ -93,6 +96,7 @@ fun EmergencyContactsScreen(
                     IconButton(
                         onClick = {
                             addValidationError = null
+                            pairing = ""
                             showAddDialog = true
                         }
                     ) {
@@ -107,7 +111,8 @@ fun EmergencyContactsScreen(
             FloatingActionButton(
                 onClick = {
                     addValidationError = null
-                    showAddDialog = true
+                    pairing = ""
+                            showAddDialog = true
                 },
                 containerColor = UserElectricBlue,
                 contentColor = Color.White
@@ -125,16 +130,25 @@ fun EmergencyContactsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 76.dp)
         ) {
-            if (state.receivedInvitations.isNotEmpty()) {
+            item {
+                Column {
+                    Text("To receive calls, share your code privately. The inviter enters it when adding or editing your number. Then accept their invitation.", color = colors.textSecondary)
+                    Row {
+                        TextButton(onClick = viewModel::generateCode, enabled = !state.isLoading) { Text("Get pairing code") }
+                        TextButton(onClick = viewModel::refreshAll, enabled = !state.isLoading) { Text("Refresh") }
+                    }
+                }
+            }
+            if (state.incoming.isNotEmpty()) {
                 item {
                     Text(
-                        text = "Pending Invitations (${state.receivedInvitations.size})",
+                        text = "Invitations and consent (${state.incoming.size})",
                         color = colors.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
-                items(state.receivedInvitations, key = { "inv-${it.id}" }) { invitation ->
+                items(state.incoming, key = { "inv-${it.id}" }) { invitation ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(18.dp),
@@ -150,18 +164,20 @@ fun EmergencyContactsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = invitation.name,
+                                    text = invitation.inviter ?: "Inviter name unavailable",
                                     color = colors.textPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = invitation.phoneNumber,
+                                    text = invitation.status,
                                     color = colors.textSecondary,
                                     fontSize = 12.sp
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (invitation.status == "ACCEPTED") {
+                                TextButton(onClick = { viewModel.revoke(invitation.id) }) { Text("Withdraw consent") }
+                            } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = { viewModel.acceptInvitation(invitation.id) },
                                     colors = ButtonDefaults.buttonColors(containerColor = UserSafeGreen),
@@ -183,7 +199,7 @@ fun EmergencyContactsScreen(
                 }
             }
 
-            if (state.contacts.isEmpty() && state.receivedInvitations.isEmpty()) {
+            if (state.contacts.isEmpty() && state.incoming.isEmpty()) {
                 item {
                     Column(
                         modifier = Modifier
@@ -223,7 +239,8 @@ fun EmergencyContactsScreen(
                         Button(
                             onClick = {
                                 addValidationError = null
-                                showAddDialog = true
+                                pairing = ""
+                            showAddDialog = true
                             },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = UserElectricBlue)
@@ -258,6 +275,7 @@ fun EmergencyContactsScreen(
                             editRel = contact.relationshipType
                             editIsPrimary = contact.isPrimary
                             editValidationError = null
+                            pairing = ""
                             showEditDialog = true
                         },
                         onDelete = { contactToDelete = contact }
@@ -287,6 +305,7 @@ fun EmergencyContactsScreen(
                             editRel = contact.relationshipType
                             editIsPrimary = contact.isPrimary
                             editValidationError = null
+                            pairing = ""
                             showEditDialog = true
                         },
                         onDelete = { contactToDelete = contact }
@@ -327,7 +346,7 @@ fun EmergencyContactsScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Alerts are attempted for consenting contacts. GPS is included when available.",
+                                text = "Only paired contacts who accept your invitation can receive emergency calls.",
                                 color = colors.textSecondary,
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp
@@ -339,6 +358,15 @@ fun EmergencyContactsScreen(
         }
     }
 
+    state.code?.let { code ->
+        AlertDialog(onDismissRequest = viewModel::hideCode,
+            properties = androidx.compose.ui.window.DialogProperties(
+                securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn),
+            title = { Text("Single-use pairing code") },
+            text = { Text("$code\n\nValid for 10 minutes. Only share directly with the intended inviter.") },
+            confirmButton = { TextButton(onClick = viewModel::hideCode) { Text("Hide") } })
+    }
+
     // Add Dialog
     if (showAddDialog) {
         AlertDialog(
@@ -346,7 +374,9 @@ fun EmergencyContactsScreen(
             containerColor = colors.cardSurface,
             title = { Text("Add Emergency Contact", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(pairing, { pairing = it.take(16) },
+                        label = { Text("Pairing code for invitations") }, singleLine = true)
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it; addValidationError = null },
@@ -357,7 +387,7 @@ fun EmergencyContactsScreen(
                     OutlinedTextField(
                         value = newPhone,
                         onValueChange = { newPhone = it; addValidationError = null },
-                        label = { Text("Phone Number") },
+                        label = { Text("Phone with country code") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -389,7 +419,7 @@ fun EmergencyContactsScreen(
                             newName.trim().length < 2 -> addValidationError = "Enter a valid contact name."
                             !isValidPhone(newPhone) -> addValidationError = "Enter a valid phone number (7–15 digits)."
                             else -> {
-                                viewModel.addContact(newName.trim(), newPhone.trim(), newRel.trim().ifBlank { "Family" }, newIsPrimary)
+                                viewModel.addContact(newName.trim(), newPhone.trim(), newRel.trim().ifBlank { "Family" }, newIsPrimary, pairing)
                                 showAddDialog = false
                                 newName = ""
                                 newPhone = ""
@@ -414,7 +444,9 @@ fun EmergencyContactsScreen(
             containerColor = colors.cardSurface,
             title = { Text("Edit Contact", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(pairing, { pairing = it.take(16) },
+                        label = { Text("Pairing code for invitations") }, singleLine = true)
                     OutlinedTextField(
                         value = editName,
                         onValueChange = { editName = it; editValidationError = null },
@@ -425,7 +457,7 @@ fun EmergencyContactsScreen(
                     OutlinedTextField(
                         value = editPhone,
                         onValueChange = { editPhone = it; editValidationError = null },
-                        label = { Text("Phone Number") },
+                        label = { Text("Phone with country code") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -462,7 +494,7 @@ fun EmergencyContactsScreen(
                                     editName.trim(),
                                     editPhone.trim(),
                                     editRel.trim().ifBlank { "Family" },
-                                    editIsPrimary
+                                    editIsPrimary, pairing
                                 )
                                 showEditDialog = false
                             }

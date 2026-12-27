@@ -1,3 +1,6 @@
+import hashlib
+from datetime import datetime
+from app.models.call import RevokedLogin
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -40,11 +43,12 @@ def get_current_user(
             credentials.credentials,
             settings.SECRET_KEY,
             algorithms=[settings.ALGORITHM],
+            options={"require_exp": True, "require_sub": True},
         )
         email = payload.get("sub")
 
         # Hospital tokens must not authenticate as normal users.
-        if not email or payload.get("role") == "hospital":
+        if not email or payload.get("role") != "user":
             raise unauthorized
 
     except JWTError:
@@ -52,9 +56,13 @@ def get_current_user(
 
     user = db.query(User).filter(User.email == email).first()
 
-    if user is None or not user.is_active:
+    login = hashlib.sha256(credentials.credentials.encode()).hexdigest()
+    if (user is None or not user.is_active or payload.get("user_id", user.id) != user.id
+            or db.get(RevokedLogin, login) is not None):
         raise unauthorized
 
+    user.login_id = login
+    user.login_expiry = datetime.utcfromtimestamp(payload["exp"])
     return user
 
 
@@ -76,6 +84,7 @@ def get_current_hospital(
             credentials.credentials,
             settings.SECRET_KEY,
             algorithms=[settings.ALGORITHM],
+            options={"require_exp": True, "require_sub": True},
         )
         email = payload.get("sub")
 

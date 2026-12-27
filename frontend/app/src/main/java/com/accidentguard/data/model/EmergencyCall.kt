@@ -13,6 +13,10 @@ data class EmergencyCallSession(
     @SerializedName("connected_at") val connectedAt: String?,
     @SerializedName("ended_at") val endedAt: String?,
     @SerializedName("created_at") val createdAt: String,
+    val revision: Int = 0,
+    @SerializedName("expires_at_ms") val expiresAt: Long? = null,
+    @SerializedName("server_time_ms") val serverTime: Long? = null,
+    val outcome: String? = null,
     @SerializedName("participants") val participants: List<CallParticipant> = emptyList()
 )
 
@@ -28,9 +32,7 @@ data class CallParticipant(
 )
 
 data class CallAcceptResponse(
-    @SerializedName("session") val session: EmergencyCallSession,
-    @SerializedName("token") val token: String,
-    @SerializedName("livekit_url") val livekitUrl: String
+    @SerializedName("session") val session: EmergencyCallSession
 )
 
 data class CallTokenResponse(

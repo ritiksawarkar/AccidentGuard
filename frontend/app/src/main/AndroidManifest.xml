@@ -28,25 +28,21 @@
 
     <application
         android:name=".AccidentGuardApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@drawable/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.AccidentGuard"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="${allowLocalHttp}">
 
         <!-- Call Action Receiver -->
         <receiver
             android:name=".data.service.CallActionReceiver"
             android:enabled="true"
             android:exported="false">
-            <intent-filter>
-                <action android:name="com.accidentguard.ACTION_ANSWER" />
-                <action android:name="com.accidentguard.ACTION_DECLINE" />
-            </intent-filter>
-        </receiver>
 
+        </receiver>
 
         <activity
             android:name=".MainActivity"
@@ -57,6 +53,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity-alias android:name=".PrivateCallEntry" android:exported="false"
+            android:targetActivity=".MainActivity" />
+        <service android:name=".data.service.CallSyncJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- Foreground Service for Safety Tracking -->
         <service

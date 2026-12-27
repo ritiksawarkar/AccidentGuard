@@ -1,160 +1,71 @@
 package com.accidentguard.ui.call
 
-import androidx.compose.foundation.background
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
-import android.app.Activity
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.accidentguard.data.service.CallService
+import com.accidentguard.ui.notification.NotificationHelper
 import com.accidentguard.ui.theme.ErrorRed
 import com.accidentguard.ui.theme.SuccessGreen
+import kotlinx.coroutines.delay
 
 @Composable
-fun IncomingCallScreen(
-    sessionId: Int,
-    autoAccept: Boolean = false,
-    victimName: String? = null,
-    viewModel: CallViewModel,
-    onNavigateToActiveCall: (Int, String, String) -> Unit,
-    onDismiss: () -> Unit
-) {
+fun IncomingCallScreen(sessionId: Int, autoAccept: Boolean, viewModel: CallViewModel,
+                       onJoin: () -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
-    val intent = (context as? Activity)?.intent
-    val displayVictimName = victimName ?: intent?.getStringExtra("victim_name") ?: "Someone"
-
-    val uiState by viewModel.uiState.collectAsState()
-
-    LaunchedEffect(sessionId) {
-        viewModel.loadCallDetails(sessionId)
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var used by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var denied by rememberSaveable(sessionId) { mutableStateOf(false) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        denied = !it
+        if (it) viewModel.decide(sessionId, true)
     }
-
-    LaunchedEffect(uiState, autoAccept) {
-        if (autoAccept && uiState is CallUiState.SessionLoaded) {
-            viewModel.acceptCall(context, sessionId, displayVictimName)
-        }
-
-        if (uiState is CallUiState.Accepted) {
-            val accepted = uiState as CallUiState.Accepted
-            if (accepted.response.session.id == sessionId) {
-                onNavigateToActiveCall(
-                    accepted.response.session.id,
-                    accepted.response.token,
-                    accepted.response.livekitUrl
-                )
-            }
-        }
+    fun accept() {
+        if (CallService.permitted(context)) viewModel.decide(sessionId,true)
+        else ask.launch(Manifest.permission.RECORD_AUDIO)
     }
-
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.Warning,
-                contentDescription = null,
-                tint = ErrorRed,
-                modifier = Modifier.size(80.dp)
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Text(
-                text = "Emergency Call",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = ErrorRed
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            when (uiState) {
-                is CallUiState.Loading -> {
-                    CircularProgressIndicator(color = ErrorRed)
+    DisposableEffect(sessionId) {
+        NotificationHelper(context).cancelCallNotification(sessionId)
+        val monitor = viewModel.watch(sessionId)
+        onDispose { monitor.cancel() }
+    }
+    LaunchedEffect(state) {
+        if (state.closed) { delay(1200); onClose() }
+        else if (state.joining) onJoin()
+        else if (state.ready && autoAccept && !used) { used = true; accept() }
+    }
+    Surface(Modifier.fillMaxSize(), color = Color(0xFF121212), contentColor = Color.White) {
+        Column(Modifier.systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            Text("Emergency voice call", style = MaterialTheme.typography.headlineMedium)
+            Text(state.name, style = MaterialTheme.typography.headlineSmall)
+            Text(if (denied) "Allow microphone access to answer" else state.message)
+            Row(horizontalArrangement = Arrangement.spacedBy(48.dp)) {
+                FilledIconButton(onClick = { viewModel.decide(sessionId,false) }, enabled = state.ready,
+                    modifier = Modifier.size(72.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = ErrorRed)) {
+                    Icon(Icons.Default.CallEnd, "Reject invitation")
                 }
-                is CallUiState.SessionLoaded -> {
-                    val session = (uiState as CallUiState.SessionLoaded).session
-                    Text(
-                        text = "Incoming from $displayVictimName",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontSize = 20.sp
-                    )
-                    Text(
-                        text = "Accident reported at location.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.Gray
-                    )
-                }
-                is CallUiState.Error -> {
-                    Text(
-                        text = (uiState as CallUiState.Error).message,
-                        color = ErrorRed,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                else -> {}
-            }
-
-            Spacer(modifier = Modifier.height(64.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                val isLoading = uiState is CallUiState.Loading
-                
-                // Reject Button
-                Button(
-                    onClick = {
-                        viewModel.rejectCall(sessionId)
-                        onDismiss()
-                    },
-                    enabled = !isLoading,
-                    modifier = Modifier.size(80.dp),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = ErrorRed)
-                ) {
-                    Icon(Icons.Default.CallEnd, contentDescription = "Reject", tint = Color.White)
-                }
-
-                // Accept Button
-                Button(
-                    onClick = { viewModel.acceptCall(context, sessionId, displayVictimName) },
-                    enabled = !isLoading,
-                    modifier = Modifier.size(80.dp),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen)
-                ) {
-                    Icon(Icons.Default.Call, contentDescription = "Accept", tint = Color.White)
+                FilledIconButton(onClick = { accept() }, enabled = state.ready,
+                    modifier = Modifier.size(72.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = SuccessGreen)) {
+                    Icon(Icons.Default.Call, "Accept invitation")
                 }
             }
-            
-            if (uiState is CallUiState.Error) {
-                Spacer(modifier = Modifier.height(16.dp))
-                TextButton(onClick = onDismiss) {
-                    Text("Dismiss")
-                }
-            }
+            TextButton(onClick = onClose) { Text("Close") }
         }
     }
 }

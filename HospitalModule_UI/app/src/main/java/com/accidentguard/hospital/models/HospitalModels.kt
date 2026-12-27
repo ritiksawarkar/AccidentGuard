@@ -25,10 +25,10 @@ data class EmergencyAlert(
     val severity: EmergencySeverity,
     val status: EmergencyStatus,
     val timeAgo: String,
-    val latitude: Double,
-    val longitude: Double,
-    val distanceKm: Double,
-    val etaMinutes: Int,
+    val latitude: Double?,
+    val longitude: Double?,
+    val distanceKm: Double?,
+    val etaMinutes: Int?,
     val rejectionReason: String? = null,
     val rejectionRemarks: String? = null,
     val assignedAmbulanceId: String? = null
@@ -66,8 +66,8 @@ data class DispatchRecord(
     val driverPhone: String,
     val currentStep: DispatchStep,
     val stepTimestamps: Map<DispatchStep, String>,
-    val etaMinutes: Int,
-    val distanceKm: Double
+    val etaMinutes: Int?,
+    val distanceKm: Double?
 )
 
 enum class NotificationType {

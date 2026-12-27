@@ -80,7 +80,7 @@ fun AddAmbulanceScreen(
     var regError by remember { mutableStateOf<String?>(null) }
     var nameError by remember { mutableStateOf<String?>(null) }
     var phoneError by remember { mutableStateOf<String?>(null) }
-    var showSuccessDialog by remember { mutableStateOf(false) }
+    var showUnavailableDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = BackgroundColor,
@@ -243,14 +243,7 @@ fun AddAmbulanceScreen(
                         valid = false
                     }
                     if (valid) {
-                        onSaveAmbulance(
-                            registrationNumber,
-                            vehicleType,
-                            driverName,
-                            driverPhone,
-                            initialStatus
-                        )
-                        showSuccessDialog = true
+                        showUnavailableDialog = true
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -258,43 +251,12 @@ fun AddAmbulanceScreen(
         }
     }
 
-    if (showSuccessDialog) {
+    if (showUnavailableDialog) {
         AlertDialog(
-            onDismissRequest = {
-                showSuccessDialog = false
-                onBack()
-            },
-            containerColor = White,
-            icon = {
-                Icon(
-                    imageVector = Icons.Filled.CheckCircle,
-                    contentDescription = null,
-                    tint = SuccessGreen,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            },
-            title = {
-                Text(
-                    text = "Ambulance Added",
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary
-                )
-            },
-            text = {
-                Text(
-                    text = "${registrationNumber.trim().uppercase()} has been added to the hospital fleet as ${initialStatus.label}.",
-                    fontSize = 14.sp,
-                    color = TextSecondary
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showSuccessDialog = false
-                    onBack()
-                }) {
-                    Text("Done", color = PrimaryPurple, fontWeight = FontWeight.Bold)
-                }
-            }
+            onDismissRequest = { showUnavailableDialog = false },
+            title = { Text("Backend unavailable") },
+            text = { Text("Standalone mode cannot save this change. Nothing was submitted.") },
+            confirmButton = { TextButton(onClick = { showUnavailableDialog = false }) { Text("Close") } }
         )
     }
 }

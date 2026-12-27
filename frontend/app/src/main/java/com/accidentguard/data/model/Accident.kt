@@ -25,8 +25,8 @@ data class Accident(
     @SerializedName("status") val status: String,
     @SerializedName("timestamp") val timestamp: String?,
     @SerializedName("call_session_id") val callSessionId: Int? = null,
-    @SerializedName("livekit_token") val livekitToken: String? = null,
-    @SerializedName("livekit_url") val livekitUrl: String? = null,
+    @SerializedName("call_status") val callStatus: String? = null,
+    @SerializedName("call_outcome") val callOutcome: String? = null,
     val source: String = "backend",
     @SerializedName("route_profile") val routeProfile: String? = null
 )

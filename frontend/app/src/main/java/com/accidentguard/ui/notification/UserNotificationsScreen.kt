@@ -63,7 +63,7 @@ fun UserNotificationsScreen(
                 UserNotificationEvent(
                     id = "inv-${invite.id}",
                     title = "Emergency Contact Invitation",
-                    message = "${invite.name} (${invite.phoneNumber}) invited you as an emergency contact.",
+                    message = "${invite.inviter ?: "An account"} invited you as an emergency contact.",
                     timestamp = "Pending",
                     category = "Contacts",
                     accentColor = UserTeal,

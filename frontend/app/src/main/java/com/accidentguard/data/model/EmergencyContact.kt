@@ -10,12 +10,15 @@ data class EmergencyContact(
     @SerializedName("phone_number") val phoneNumber: String,
     @SerializedName("relationship_type") val relationshipType: String,
     @SerializedName("is_primary") val isPrimary: Boolean,
-    @SerializedName("status") val status: String
+    @SerializedName("status") val status: String,
+    val inviter: String? = null,
+    @SerializedName("paired_at") val pairedAt: String? = null
 )
 
 data class ContactRequest(
     @SerializedName("name") val name: String,
     @SerializedName("phone_number") val phoneNumber: String,
     @SerializedName("relationship_type") val relationshipType: String = "Family",
-    @SerializedName("is_primary") val isPrimary: Boolean = false
+    @SerializedName("is_primary") val isPrimary: Boolean = false,
+    @SerializedName("pairing_code") val pairingCode: String? = null
 )

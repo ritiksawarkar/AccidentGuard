@@ -60,6 +60,7 @@ class TokenManager(context: Context) {
 
     private fun invalidateSession() {
         prefs.edit().putString("login_instance", java.util.UUID.randomUUID().toString()).apply()
+        com.accidentguard.data.service.CallRuntime.invalidate(app)
         LocationService.endSession(app)
         LiveSyncHub.clear()
     }
@@ -129,6 +130,7 @@ class TokenManager(context: Context) {
             formatted = "https://$formatted"
         }
 
+        if (!com.accidentguard.BuildConfig.DEBUG && !formatted.startsWith("https://", true)) return ""
 
         // Basic host validation
         val hostPart = formatted.substringAfter("://").substringBefore("/")
@@ -336,6 +338,7 @@ class TokenManager(context: Context) {
      * Clears authentication session data only, preserving user settings.
      */
     fun clear() {
+        if (!isHospital()) getAuthToken()?.let { com.accidentguard.data.service.CallRuntime.logout(it) }
         prefs.edit()
             .remove(KEY_JWT_TOKEN)
             .remove(KEY_USER_ROLE)

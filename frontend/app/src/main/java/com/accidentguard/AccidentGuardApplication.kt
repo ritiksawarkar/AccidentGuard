@@ -13,5 +13,6 @@ class AccidentGuardApplication : Application() {
         // Initialize Retrofit with the saved token provider and base URL
         RetrofitClient.init { tokenManager.getAuthToken() }
         RetrofitClient.updateBaseUrl(tokenManager.getServerUrl())
+        com.accidentguard.data.service.CallRuntime.initialize(this)
     }
 }

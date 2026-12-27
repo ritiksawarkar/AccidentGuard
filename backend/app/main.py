@@ -1,3 +1,7 @@
+import asyncio
+from contextlib import asynccontextmanager, suppress
+from app.database import SessionLocal
+from app.services.call_worker import run
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
@@ -12,14 +16,26 @@ import os
 if settings.FIREBASE_SERVICE_ACCOUNT_PATH and os.path.exists(settings.FIREBASE_SERVICE_ACCOUNT_PATH):
     try:
         cred = credentials.Certificate(settings.FIREBASE_SERVICE_ACCOUNT_PATH)
-        firebase_admin.initialize_app(cred)
+        firebase_admin.initialize_app(cred, {"httpTimeout": 6})
         print("Firebase Admin SDK initialized successfully.")
     except Exception as e:
-        print(f"Error initializing Firebase Admin SDK: {e}")
+        print("Firebase Admin initialization failed")
 else:
     print("Firebase Service Account path not found. Push notifications will be disabled.")
 
+@asynccontextmanager
+async def lifespan(app):
+    worker = asyncio.create_task(run(SessionLocal))
+    try:
+        yield
+    finally:
+        worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await worker
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
     description="Accident Avoidance System with Crash Detection and GPS Notification Backend API"

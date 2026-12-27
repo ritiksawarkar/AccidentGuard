@@ -317,7 +317,7 @@ fun EmergencyDetailScreen(
                             onClick = {
                                 onAccept(emergency.id)
                                 scope.launch {
-                                    snackbarHostState.showSnackbar("Emergency ${emergency.id} accepted! You can now dispatch an ambulance.")
+                                    snackbarHostState.showSnackbar("Standalone mode cannot accept emergencies.")
                                 }
                             },
                             leadingIcon = Icons.Filled.Check,

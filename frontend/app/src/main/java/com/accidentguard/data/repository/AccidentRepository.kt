@@ -21,11 +21,11 @@ class AccidentRepository {
                 Result.success(data)
             } else {
                 val errorMsg = response.body()?.error?.message ?: "Failed to fetch accidents (HTTP ${response.code()})"
-                android.util.Log.e("AccidentRepository", "getAccidentHistory: API Error: $errorMsg")
                 Result.failure(Exception(errorMsg))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            android.util.Log.w("AccidentRepository", "getAccidentHistory: Exception occurred: ${e.message}")
             Result.failure(e)
         }
     }
@@ -36,7 +36,7 @@ class AccidentRepository {
             if (response.isSuccessful && response.body()?.success == true && response.body()?.data != null) {
                 Result.success(response.body()!!.data!!)
             } else {
-                Result.failure(Exception("Failed to report accident: ${response.code()}"))
+                Result.failure(retrofit2.HttpException(response))
             }
         } catch (e: Exception) {
             Result.failure(e)

@@ -1,124 +1,56 @@
-
-import logging
 from datetime import timedelta
-
 from livekit import api
-
+from livekit.api.twirp_client import TwirpError
 from app.config import settings
-
-logger = logging.getLogger(__name__)
 
 
 class LiveKitService:
-    def __init__(self):
-        self.api_key = settings.LIVEKIT_API_KEY
-        self.api_secret = settings.LIVEKIT_API_SECRET
-        self.token_ttl = settings.LIVEKIT_TOKEN_TTL
+    def check(self):
+        if not (settings.LIVEKIT_API_KEY and settings.LIVEKIT_API_SECRET and
+                settings.LIVEKIT_URL.startswith("wss://")):
+            raise RuntimeError("LiveKit configuration unavailable")
 
-    def generate_token(
-            self,
-            room_name: str,
-            participant_identity: str,
-            participant_name: str = None
-    ) -> str:
-        """
-        Generates a LiveKit Access Token for a participant.
-        """
-        try:
-            grant = api.VideoGrants(
-                room_join=True,
-                room=room_name,
-                can_publish=True,
-                can_subscribe=True,
-                can_publish_data=True
-            )
+    def generate_token(self, room_name, participant_identity, participant_name=None):
+        self.check()
+        grant = api.VideoGrants(room_join=True, room=room_name, can_publish=True,
+            can_publish_sources=["microphone"], can_subscribe=True, can_publish_data=False)
+        return (api.AccessToken(settings.LIVEKIT_API_KEY, settings.LIVEKIT_API_SECRET)
+                .with_identity(str(participant_identity)).with_grants(grant)
+                .with_ttl(timedelta(seconds=min(300, max(30, settings.LIVEKIT_TOKEN_TTL)))).to_jwt())
 
-            token = api.AccessToken(
-                api_key=self.api_key,
-                api_secret=self.api_secret
-            )
+    def client(self):
+        self.check()
+        return api.LiveKitAPI(url=settings.LIVEKIT_URL.replace("wss://", "https://", 1),
+                              api_key=settings.LIVEKIT_API_KEY, api_secret=settings.LIVEKIT_API_SECRET)
 
-            token.with_grants(grant)
-            token.with_identity(participant_identity)
+    async def participants(self, room):
+        async with self.client() as client:
+            try:
+                result = await client.room.list_participants(api.ListParticipantsRequest(room=room))
+                return {p.identity for p in result.participants if p.state == api.ParticipantInfo.ACTIVE}
+            except TwirpError as exc:
+                if exc.code == "not_found":
+                    return set()
+                raise
 
-            if participant_name:
-                token.with_name(participant_name)
-
-            token.with_metadata("")
-            token.with_ttl(timedelta(seconds=self.token_ttl))
-
-            return token.to_jwt()
-
-        except Exception:
-            logger.exception("Error generating LiveKit token")
-            raise
-
-    async def remove_participant(
-            self,
-            room_name: str,
-            participant_identity: str
-    ) -> bool:
-        """
-        Removes a participant from a LiveKit room.
-
-        participant_identity must match the identity used
-        while generating that participant's LiveKit token.
-        """
-        if not room_name or not participant_identity:
-            logger.error(
-                "Cannot remove participant: room name or identity missing"
-            )
-            return False
-
-        client = None
-
-        try:
-            livekit_url = settings.LIVEKIT_URL
-
-            # Room Service API uses HTTP/HTTPS.
-            if livekit_url.startswith("wss://"):
-                livekit_url = livekit_url.replace(
-                    "wss://", "https://", 1
-                )
-            elif livekit_url.startswith("ws://"):
-                livekit_url = livekit_url.replace(
-                    "ws://", "http://", 1
-                )
-
-            client = api.LiveKitAPI(
-                url=livekit_url,
-                api_key=self.api_key,
-                api_secret=self.api_secret
-            )
-
-            await client.room.remove_participant(
-                api.RoomParticipantIdentity(
-                    room=room_name,
-                    identity=str(participant_identity)
-                )
-            )
-
-            logger.info(
-                "LiveKit participant removed successfully: "
-                "room=%s identity=%s",
-                room_name,
-                participant_identity
-            )
-
-            return True
-
-        except Exception:
-            logger.exception(
-                "Failed to remove LiveKit participant: "
-                "room=%s identity=%s",
-                room_name,
-                participant_identity
-            )
-            return False
-
-        finally:
-            if client is not None:
-                await client.aclose()
+    async def close(self, room, identities):
+        async with self.client() as client:
+            failed = False
+            for identity in identities:
+                try:
+                    await client.room.remove_participant(api.RoomParticipantIdentity(
+                        room=room, identity=str(identity)))
+                except TwirpError as exc:
+                    failed |= exc.code != "not_found"
+                except Exception:
+                    failed = True
+            try:
+                await client.room.delete_room(api.DeleteRoomRequest(room=room))
+            except TwirpError as exc:
+                if exc.code != "not_found":
+                    raise
+            if failed:
+                raise RuntimeError("Participant cleanup incomplete")
 
 
 livekit_service = LiveKitService()

@@ -170,8 +170,8 @@ fun DashboardScreen(
             containerColor = BackgroundColor,
             topBar = {
                 HospitalGradientTopBar(
-                    title = uiState.hospitalProfile.name,
-                    subtitle = "${uiState.hospitalProfile.city}, ${uiState.hospitalProfile.state}",
+                    title = "Hospital • Standalone",
+                    subtitle = "Backend unavailable • No live data",
                     navigationIcon = Icons.Filled.Menu,
                     onNavigationClick = { scope.launch { drawerState.open() } },
                     actions = {
@@ -198,7 +198,7 @@ fun DashboardScreen(
             ) {
                 item {
                     Text(
-                        text = "Good Morning",
+                        text = "Hospital dashboard",
                         style = MaterialTheme.typography.headlineMedium,
                         color = TextPrimary,
                         modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
@@ -214,7 +214,7 @@ fun DashboardScreen(
                         ) {
                             DashboardStatCard(
                                 modifier = Modifier.weight(1f),
-                                count = uiState.pendingAlertsCount.toString(),
+                                count = "--",
                                 label = "Pending Alerts",
                                 icon = Icons.Filled.NotificationsActive,
                                 iconTint = DangerRed,
@@ -223,7 +223,7 @@ fun DashboardScreen(
                             )
                             DashboardStatCard(
                                 modifier = Modifier.weight(1f),
-                                count = uiState.activeDispatchesCount.toString(),
+                                count = "--",
                                 label = "Active\nDispatches",
                                 icon = Icons.Filled.LocalShipping,
                                 iconTint = PrimaryPurple,
@@ -238,7 +238,7 @@ fun DashboardScreen(
                         ) {
                             DashboardStatCard(
                                 modifier = Modifier.weight(1f),
-                                count = uiState.availableAmbulancesCount.toString(),
+                                count = "--",
                                 label = "Available\nAmbulances",
                                 icon = Icons.Filled.DirectionsCar,
                                 iconTint = SuccessGreen,
@@ -247,7 +247,7 @@ fun DashboardScreen(
                             )
                             DashboardStatCard(
                                 modifier = Modifier.weight(1f),
-                                count = uiState.admittedPatientsCount.toString(),
+                                count = "--",
                                 label = "Admitted\nPatients",
                                 icon = Icons.Filled.Hotel,
                                 iconTint = PrimaryPurple,

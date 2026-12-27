@@ -83,6 +83,7 @@ class P0(unittest.TestCase):
         return data(accidents.record_accident(self.req, self.user, self.db))
 
     def test_nullable_and_replay(self):
+        from app.models.call import CallWork
         self.contact("PENDING")
         incident = self.report()
         self.assertEqual(incident["status"], "pending")
@@ -91,45 +92,120 @@ class P0(unittest.TestCase):
         self.assertIsNone(incident["impact_g"])
         self.assertIsNone(incident["latitude"])
         self.assertIsNone(incident["call_session_id"])
+        self.assertEqual(incident["call_status"], "ALL_CONTACTS_UNREACHABLE")
+        notice = self.db.query(Notification).one()
+        self.assertEqual(notice.status, "unavailable")
+        self.assertIsNone(notice.sent_at)
+        self.assertEqual(self.db.query(CallWork).filter_by(event="INVITATION").count(), 0)
         rooms.generate_token.assert_not_called()
-        self.assertEqual(self.db.query(Notification).one().status, "provider_accepted")
-        push.send_accident_alert.assert_called_once()
-        with self.assertRaises(HTTPException):
-            calls.get_call_token(self.db.query(EmergencyCallSession).one().id, self.user, self.db)
+        push.send_accident_alert.assert_not_called()
 
     def test_cancel(self):
+        from app.models.call import CallDevice, CallWork
+        import hashlib
+
         self.contact()
-        event = self.report()
-        self.assertIsNotNone(event["call_session_id"])
-        push.send_accident_alert.reset_mock()
+        self.db.query(EmergencyContact).one().paired_at = datetime.utcnow()
+        token = "isolated-responder"
+        self.db.add(CallDevice(
+            installation="fixture-device",
+            user_id=self.other.id,
+            login="fixture-login",
+            token=token,
+            token_digest=hashlib.sha256(token.encode()).hexdigest(),
+            expires=datetime.utcnow()+timedelta(hours=1)
+        ))
+        self.db.commit()
+
+        incident = self.report()
+        sid = incident["call_session_id"]
+        self.assertIsNotNone(sid)
+
         cancel = accidents.cancel_accident_alert
-        self.assertEqual(cancel(event["id"], self.other, self.db).status_code, 404)
+        self.assertEqual(cancel(incident["id"], self.other, self.db).status_code, 404)
+
         for _ in range(2):
-            self.assertEqual(data(cancel(event["id"], self.user, self.db))["status"], "cancelled")
-        self.assertEqual(push.send_accident_cancellation.call_count, 2)
+            self.assertEqual(data(cancel(incident["id"], self.user, self.db))["status"], "cancelled")
+
+        call = self.db.query(EmergencyCallSession).one()
+        self.assertEqual(call.status, "CANCELLED")
+        self.assertIsNotNone(call.ended_at)
+        self.assertEqual(self.db.query(CallWork).filter_by(session_id=sid, event="CLOSE_ROOM").count(), 1)
+        self.assertEqual(self.db.query(CallWork).filter_by(session_id=sid, event="CANCELLED", user_id=self.other.id).count(), 1)
         push.send_accident_alert.assert_not_called()
-        self.assertEqual(self.db.query(EmergencyCallSession).one().status, "CANCELLED")
         self.assertEqual(hospitals.dispatch_ambulance(1, self.dispatch, self.h, self.db).status_code, 409)
 
     def test_provider_rejection(self):
+        from app.models.call import CallDevice, CallWork
+        from app.services import call_worker
+        from sqlalchemy.orm import sessionmaker
+        import hashlib
+
         self.contact()
-        push.send_fcm_notification.return_value = False
-        push.send_accident_alert.return_value = False
-        self.assertIsNone(self.report()["livekit_token"])
+        self.db.query(EmergencyContact).one().paired_at = datetime.utcnow()
+        token = "isolated-invalid-device"
+
+        self.db.add(CallDevice(
+            installation="fixture-invalid",
+            user_id=self.other.id,
+            login="fixture-login",
+            token=token,
+            token_digest=hashlib.sha256(token.encode()).hexdigest(),
+            expires=datetime.utcnow()+timedelta(hours=1)
+        ))
+        self.db.commit()
+
+        incident = self.report()
+        self.assertNotIn("livekit_token", incident)
+        sid = incident["call_session_id"]
+        self.assertIsNotNone(sid)
+
+        factory = sessionmaker(bind=self.db.get_bind())
+        self.db.commit()
+
+        leases = call_worker.claim(factory)
+
+        for key in leases:
+            args = call_worker.prepare(factory, key)
+            if args and args[0] == "push":
+                call_worker.finish(factory, key, "invalid", args[1])
+            else:
+                call_worker.finish(factory, key, "skipped")
+
+        self.db.expire_all()
+
         self.assertEqual(self.db.query(EmergencyCallSession).one().status, "ALL_CONTACTS_UNREACHABLE")
         self.assertEqual(self.db.query(Accident).one().status, "pending")
-        self.assertTrue(all(n.status == "failed" and n.sent_at is None for n in self.db.query(Notification)))
+        self.assertEqual(self.db.query(CallDevice).filter_by(user_id=self.other.id).count(), 0)
+
+        notices = self.db.query(Notification).all()
+        self.assertTrue(notices)
+        self.assertTrue(all(n.status != "provider_accepted" and n.sent_at is None for n in notices))
+        rooms.generate_token.assert_not_called()
 
     def test_terminal_call_cleanup(self):
+        from app.models.call import CallWork
+
         self.report()
         session = self.db.query(EmergencyCallSession).one()
+
         for status in ("ALL_CONTACTS_UNREACHABLE", "ENDED", "CANCELLED", "FAILED", "EXPIRED"):
             session.status = status
             self.db.commit()
-            reply = asyncio.run(calls.end_call(session.id, self.user, self.db))
+
+            ended_at = session.ended_at
+            revision = session.revision
+            before = self.db.query(CallWork).count()
+
+            reply = calls.end_call(session.id, self.user, self.db)
             self.assertEqual(data(reply)["status"], status)
+
             self.db.refresh(session)
             self.assertEqual(session.status, status)
+            self.assertEqual(session.ended_at, ended_at)
+            self.assertEqual(session.revision, revision)
+            self.assertEqual(self.db.query(CallWork).count(), before)
+
         rooms.remove_participant.assert_not_called()
         push.send_call_ended_notification.assert_not_called()
 

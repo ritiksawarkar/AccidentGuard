@@ -1,6 +1,7 @@
 
 from fastapi import APIRouter, Depends
-import logging
+import hashlib
+import json
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from datetime import datetime
@@ -20,7 +21,7 @@ from app.schemas.accident import AccidentCreate, AccidentResponse
 from app.utils.response import success_response, error_response
 from app.dependencies import get_current_user
 from app.routers import routing
-from app.services.notification_service import NotificationService
+from app.services.call_orchestration_service import queue, ACTIVE
 from app.services.call_orchestration_service import CallOrchestrationService
 
 router = APIRouter(prefix="/api/accidents", tags=["Accidents"])
@@ -28,11 +29,6 @@ router = APIRouter(prefix="/api/accidents", tags=["Accidents"])
 
 def accident_data(db, accident):
     data = AccidentResponse.model_validate(accident).model_dump()
-    if accident.status != "cancelled":
-        data["call_session_id"] = db.query(EmergencyCallSession.id).filter(
-            EmergencyCallSession.accident_id == accident.id,
-            EmergencyCallSession.status.in_(["RINGING", "CONNECTING", "CONNECTED"]),
-        ).scalar()
     assignments = db.query(HospitalEmergencyAlert).filter(
         HospitalEmergencyAlert.accident_id == accident.id,
         HospitalEmergencyAlert.status.in_(["DISPATCHED", "ADMITTED"]),
@@ -52,43 +48,12 @@ def accident_data(db, accident):
                     driver_name=assignment.driver_name, driver_phone=assignment.driver_phone,
                     eta_minutes=assignment.eta_minutes, dispatched_at=assignment.dispatched_at,
                     admitted_at=assignment.admitted_at)
+    call = db.query(EmergencyCallSession).filter_by(accident_id=accident.id).first()
+    if call and call.status in ACTIVE and accident.status != "cancelled":
+        data["call_session_id"] = call.id
+    data["call_status"] = call.status if call else None
+    data["call_outcome"] = call.failure_reason if call else None
     return data
-
-
-def notify_recipients(db, accident_id, owner, location=None, cancelled=False):
-    # Provider acknowledgement is distinct from a device delivery receipt.
-    contacts = db.query(User).join(
-        EmergencyContact, EmergencyContact.contact_user_id == User.id
-    ).filter(EmergencyContact.user_id == owner.id,
-             EmergencyContact.status == "ACCEPTED", User.is_active.is_(True),
-             User.id != owner.id).all()
-    for recipient in [owner, *contacts]:
-        if not cancelled and db.get(Accident, accident_id, populate_existing=True).status == "cancelled":
-            break
-        entry = Notification(
-            accident_id=accident_id, recipient_phone=recipient.phone_number,
-            message_body="Emergency cancellation" if cancelled else "Emergency alert",
-            status="queued", sent_at=None,
-        )
-        db.add(entry)
-        db.commit()
-        entry_id = entry.id
-        accepted = False
-        try:
-            if recipient.fcm_token:
-                params = dict(db=db, token=recipient.fcm_token, accident_id=accident_id,
-                              victim_name="You" if owner.id == recipient.id else owner.full_name)
-                if cancelled:
-                    accepted = NotificationService.send_accident_cancellation(**params)
-                else:
-                    accepted = NotificationService.send_accident_alert(location_text=location, **params)
-        except Exception:
-            db.rollback()
-            logging.warning("Provider failure for notification %s", entry_id)
-        entry = db.get(Notification, entry_id)
-        entry.status = "provider_accepted" if accepted else "failed"
-        entry.sent_at = datetime.utcnow() if accepted else None
-        db.commit()
 
 
 def get_user_accident(
@@ -118,7 +83,7 @@ def record_accident(
     vehicle = (
         db.query(Vehicle)
         .filter(
-            Vehicle.id == accident_in.vehicle_id,
+            Vehicle.id == accident_in.vehicle_id, Vehicle.is_active.is_(True),
             Vehicle.user_id == current_user.id,
         )
         .first()
@@ -131,12 +96,21 @@ def record_accident(
             status_code=404,
         )
 
+    digest = hashlib.sha256(json.dumps(accident_in.model_dump(), sort_keys=True).encode()).hexdigest()
+    login = getattr(current_user, "login_id", None)
+
     def replay():
         existing = db.query(Accident).filter_by(request_id=accident_in.request_id).first()
         if existing is None:
             return None
-        if existing.vehicle_id != vehicle.id:
+        db.refresh(existing, with_for_update=True)
+        if existing.vehicle_id != vehicle.id or (existing.request_digest and existing.request_digest != digest):
             return error_response("REQUEST_CONFLICT", "Request ID already in use", 409)
+        if not existing.request_digest and any(getattr(existing, field) != getattr(accident_in, field)
+                for field in ("latitude", "longitude", "location_source", "impact_g")):
+            return error_response("REQUEST_CONFLICT", "Legacy emergency differs", 409)
+        CallOrchestrationService.stage(db, existing, login)
+        db.commit()
         return success_response(accident_data(db, existing), "Existing emergency retrieved")
 
     if accident_in.request_id:
@@ -164,6 +138,7 @@ def record_accident(
     accident = Accident(
         vehicle_id=vehicle.id,
         request_id=accident_in.request_id,
+        request_digest=digest,
         location_source=accident_in.location_source if accident_in.latitude is not None else None,
         date_str=date_str,
         time_str=time_str,
@@ -172,12 +147,6 @@ def record_accident(
         impact_g=impact,
         status="pending",
     )
-    location_text = (
-        f"{accident_in.latitude}, {accident_in.longitude}"
-        if accident_in.latitude is not None
-        else "GPS location unavailable"
-    )
-
     try:
         db.add(accident)
         db.flush()
@@ -198,6 +167,7 @@ def record_accident(
                 )
             )
 
+        CallOrchestrationService.stage(db, accident, login)
         db.commit()
         db.refresh(accident)
 
@@ -209,42 +179,7 @@ def record_accident(
                 return previous
         raise
 
-    owner = current_user
-    call_session = None
-    try:
-        call_session = CallOrchestrationService.initiate_emergency_call(db, accident.id)
-    except Exception:
-        db.rollback()
-        logging.warning("Call initiation failed for incident %s", accident.id)
-    try:
-        notify_recipients(db, accident.id, owner, location_text)
-    except Exception:
-        db.rollback()
-        logging.warning("Notification processing failed for incident %s", accident.id)
-
-    db.refresh(accident)
     data = accident_data(db, accident)
-    # Add call details for victim to join immediately
-    if call_session:
-        db.refresh(call_session)
-    if (call_session and accident.status != "cancelled"
-            and call_session.status in ("RINGING", "CONNECTING", "CONNECTED")):
-        from app.services.livekit_service import livekit_service
-        from app.config import settings
-        
-        data["call_session_id"] = call_session.id
-        data["livekit_url"] = settings.LIVEKIT_URL
-        try:
-            data["livekit_token"] = livekit_service.generate_token(
-                room_name=call_session.livekit_room_name,
-                participant_identity=str(owner.id),
-                participant_name=owner.full_name
-            )
-        except Exception:
-            data.pop("call_session_id", None)
-            data.pop("livekit_url", None)
-            logging.warning("Call credentials unavailable")
-
     return success_response(
         data=data,
         message="Emergency recorded",
@@ -326,6 +261,8 @@ def cancel_accident_alert(
     # All hospital transitions lock the parent incident first.
     db.refresh(accident, with_for_update=True)
     if accident.status == "cancelled":
+        CallOrchestrationService.cancel_call_session(db, accident_id)
+        db.commit()
         return success_response(accident_data(db, accident), "Already cancelled")
     if accident.status == "patient_admitted":
         return error_response("INVALID_STATE", "Patient has already been admitted", 409)
@@ -342,15 +279,17 @@ def cancel_accident_alert(
         if alert.status in ("PENDING", "DISPATCHED"):
             alert.status = "CANCELLED"
     accident.status = "cancelled"
+    call = CallOrchestrationService.cancel_call_session(db, accident_id)
+    if call:
+        queue(db, call, "ACCIDENT_CANCELLED", [p.user_id for p in call.participants], alert=True)
     db.commit()
-    try:
-        CallOrchestrationService.cancel_call_session(db, accident_id)
-    except Exception:
-        db.rollback()
-        logging.warning("Call cancellation failed for incident %s", accident_id)
-    try:
-        notify_recipients(db, accident_id, current_user, cancelled=True)
-    except Exception:
-        db.rollback()
-        logging.warning("Cancellation notification processing failed")
     return success_response(accident_data(db, accident), "Emergency cancelled")
+
+
+@router.get("/request/{request_id}")
+def lookup_report(request_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    record = db.query(Accident).join(Vehicle).filter(Accident.request_id == request_id,
+                                                    Vehicle.user_id == current_user.id).first()
+    if not record:
+        return error_response("NOT_FOUND", "No confirmed report found", 404)
+    return success_response(accident_data(db, record))

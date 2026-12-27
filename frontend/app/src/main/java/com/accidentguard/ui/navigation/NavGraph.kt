@@ -27,7 +27,6 @@ import com.accidentguard.data.service.LocationService
 import com.accidentguard.hospitalmodule.ui.navigation.HospitalModuleRoot
 import com.accidentguard.ui.accidents.AccidentHistoryScreen
 import com.accidentguard.ui.call.ActiveCallScreen
-import com.accidentguard.ui.call.CallUiState
 import com.accidentguard.ui.call.CallViewModel
 import com.accidentguard.ui.call.IncomingCallScreen
 import com.accidentguard.ui.contacts.EmergencyContactsScreen
@@ -547,255 +546,27 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
         // INCOMING EMERGENCY CALL
         // ---------------------------------------------------------
 
-        composable(
-            route = Screen.IncomingCall.route,
-            arguments = listOf(
-
-                navArgument("sessionId") {
-                    type = NavType.IntType
-                },
-
-                navArgument("autoAccept") {
-                    type = NavType.BoolType
-                    defaultValue = false
-                },
-
-                navArgument("victimName") {
-                    type = NavType.StringType
-                    nullable = true
-                }
-            )
-        ) { backStackEntry ->
-
-            val sessionId =
-                backStackEntry.arguments?.getInt("sessionId") ?: 0
-
-            val autoAccept =
-                backStackEntry.arguments?.getBoolean("autoAccept") ?: false
-
-            val victimName =
-                backStackEntry.arguments?.getString("victimName")
-
-            val factory = remember {
-                ViewModelFactory(context)
-            }
-
-            val callViewModel: CallViewModel =
-                viewModel(factory = factory)
-
-            IncomingCallScreen(
-                sessionId = sessionId,
-                autoAccept = autoAccept,
-                victimName = victimName,
-                viewModel = callViewModel,
-
-                onNavigateToActiveCall = { sid, token, url ->
-
-                    navController.navigate(
-                        Screen.ActiveCall.createRoute(
-                            sid,
-                            token,
-                            url,
-                            victimName
-                        )
-                    ) {
-                        popUpTo(Screen.IncomingCall.route) {
-                            inclusive = true
+        composable(Screen.IncomingCall.route, arguments = listOf(
+            navArgument("sessionId") { type = NavType.IntType },
+            navArgument("autoAccept") { type = NavType.BoolType; defaultValue = false }
+        )) { entry ->
+            val id = entry.arguments?.getInt("sessionId") ?: return@composable
+            val model: CallViewModel = viewModel(factory = ViewModelFactory(context))
+            IncomingCallScreen(id, entry.arguments?.getBoolean("autoAccept") == true, model,
+                onJoin = {
+                    if (navController.currentBackStackEntry == entry) {
+                        navController.navigate(Screen.ActiveCall.createRoute(id)) {
+                            popUpTo(Screen.IncomingCall.route) { inclusive = true }
+                            launchSingleTop = true
                         }
-
-                        launchSingleTop = true
                     }
                 },
-
-                onDismiss = {
-                    navController.popBackStack()
-                }
-            )
+                onClose = { if (navController.currentBackStackEntry == entry) navController.popBackStack() })
         }
-
-        // ---------------------------------------------------------
-        // ACTIVE CALL
-        // ---------------------------------------------------------
-
-        composable(
-            route = Screen.ActiveCall.route,
-            arguments = listOf(
-
-                navArgument("sessionId") {
-                    type = NavType.IntType
-                },
-
-                navArgument("token") {
-                    type = NavType.StringType
-                },
-
-                navArgument("livekitUrl") {
-                    type = NavType.StringType
-                },
-
-                navArgument("victimName") {
-                    type = NavType.StringType
-                    nullable = true
-                }
-            )
-        ) { backStackEntry ->
-
-            val sessionId =
-                backStackEntry.arguments?.getInt("sessionId") ?: 0
-
-            val token =
-                backStackEntry.arguments?.getString("token") ?: ""
-
-            val encodedUrl =
-                backStackEntry.arguments?.getString("livekitUrl") ?: ""
-
-            val victimName =
-                backStackEntry.arguments?.getString("victimName")
-
-            // Decode the URL encoded by Screen.ActiveCall.createRoute().
-            val livekitUrl = try {
-
-                String(
-                    android.util.Base64.decode(
-                        encodedUrl,
-                        android.util.Base64.URL_SAFE or
-                                android.util.Base64.NO_WRAP
-                    ),
-                    Charsets.UTF_8
-                )
-
-            } catch (exception: Exception) {
-                ""
-            }
-
-            val factory = remember {
-                ViewModelFactory(context)
-            }
-
-            val callViewModel: CallViewModel =
-                viewModel(factory = factory)
-
-            ActiveCallScreen(
-                sessionId = sessionId,
-                token = token,
-                livekitUrl = livekitUrl,
-                victimName = victimName,
-                viewModel = callViewModel,
-
-                onCallEnded = {
-                    navController.popBackStack()
-                }
-            )
-        }
-
-        // ---------------------------------------------------------
-        // ACTIVE CALL TRANSITION
-        // ---------------------------------------------------------
-
-        composable(
-            route = Screen.ActiveCallTransition.route,
-            arguments = listOf(
-
-                navArgument("sessionId") {
-                    type = NavType.IntType
-                },
-
-                navArgument("victimName") {
-                    type = NavType.StringType
-                    nullable = true
-                }
-            )
-        ) { backStackEntry ->
-
-            val sessionId =
-                backStackEntry.arguments?.getInt("sessionId") ?: 0
-
-            val victimName =
-                backStackEntry.arguments?.getString("victimName")
-
-            val factory = remember {
-                ViewModelFactory(context)
-            }
-
-            val callViewModel: CallViewModel =
-                viewModel(factory = factory)
-
-            val uiState by
-            callViewModel.uiState.collectAsStateWithLifecycle()
-
-            // Step 1: Fetch only the LiveKit token.
-            // Do NOT start the CallService from this screen.
-            LaunchedEffect(sessionId) {
-
-                val authToken =
-                    tokenManager.getAuthToken() ?: ""
-
-                if (authToken.isBlank()) {
-                    return@LaunchedEffect
-                }
-
-                callViewModel.fetchCallToken(
-                    sessionId = sessionId,
-                    authToken = authToken
-                )
-            }
-
-            // Step 2: Navigate when the token is ready.
-            // ActiveCallScreen will handle joinCall().
-            LaunchedEffect(uiState) {
-
-                if (uiState is CallUiState.TokenReady) {
-
-                    val ready =
-                        uiState as CallUiState.TokenReady
-
-                    if (
-                        ready.sessionId != sessionId ||
-                        ready.token.isBlank() ||
-                        ready.livekitUrl.isBlank()
-                    ) {
-                        return@LaunchedEffect
-                    }
-
-                    navController.navigate(
-                        Screen.ActiveCall.createRoute(
-                            ready.sessionId,
-                            ready.token,
-                            ready.livekitUrl,
-                            victimName
-                        )
-                    ) {
-
-                        popUpTo(
-                            Screen.ActiveCallTransition.route
-                        ) {
-                            inclusive = true
-                        }
-
-                        launchSingleTop = true
-                    }
-                }
-            }
-
-            // Step 3: Loading / error UI.
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-
-                when (val state = uiState) {
-
-                    is CallUiState.Error -> {
-
-                        androidx.compose.material3.Text(
-                            text = state.message
-                        )
-                    }
-
-                    else -> {
-                        CircularProgressIndicator()
-                    }
-                }
+        composable(Screen.ActiveCall.route, arguments = listOf(navArgument("sessionId") { type = NavType.IntType })) { entry ->
+            val id = entry.arguments?.getInt("sessionId") ?: return@composable
+            ActiveCallScreen(id) {
+                if (navController.currentBackStackEntry == entry) navController.popBackStack()
             }
         }
     }

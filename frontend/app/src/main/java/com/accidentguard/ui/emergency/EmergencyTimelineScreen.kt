@@ -250,7 +250,7 @@ fun EmergencyTimelineScreen(
             live.callSessionId?.let { sessionId ->
                 Button(
                     onClick = {
-                        navController.navigate(Screen.ActiveCallTransition.createRoute(sessionId))
+                        navController.navigate(Screen.ActiveCall.createRoute(sessionId))
                     },
                     modifier = Modifier
                         .fillMaxWidth()

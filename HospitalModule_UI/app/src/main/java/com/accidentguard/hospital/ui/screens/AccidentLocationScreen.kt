@@ -67,9 +67,9 @@ fun AccidentLocationScreen(
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var showLocationDetails by remember { mutableStateOf(false) }
 
-    val emergencyId = emergency?.id ?: "ACC-2025-0342"
-    val distanceText = "${emergency?.distanceKm ?: 6.4} km"
-    val etaText = "${emergency?.etaMinutes ?: 12} min"
+    val emergencyId = emergency?.id ?: "No active emergency"
+    val distanceText = emergency?.distanceKm?.let { "$it km" } ?: "Unavailable"
+    val etaText = emergency?.etaMinutes?.let { "$it min" } ?: "Unavailable"
 
     Scaffold(
         containerColor = BackgroundColor,
@@ -85,24 +85,15 @@ fun AccidentLocationScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Interactive In-App Map
-            InAppMapCanvas(
-                accidentLabel = "Accident Site",
-                hospitalLabel = hospitalProfile.name,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = 128.dp),
-                zoomLevel = zoomLevel,
-                panOffset = panOffset,
-                interactive = true,
-                showRoute = true,
-                onPanChange = { delta ->
-                    panOffset = Offset(
-                        x = (panOffset.x + delta.x).coerceIn(-280f, 280f),
-                        y = (panOffset.y + delta.y).coerceIn(-280f, 280f)
-                    )
+            Box(
+                modifier = Modifier.fillMaxSize().padding(bottom = 128.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Verified map coordinates unavailable", color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Text("A map will appear when backend incident and hospital coordinates are available.", color = TextSecondary)
                 }
-            )
+            }
 
             // Zoom & Recenter Controls
             Column(
@@ -203,14 +194,14 @@ fun AccidentLocationScreen(
                         icon = Icons.Filled.LocationOn,
                         iconTint = DangerRed,
                         title = "Accident Site",
-                        detail = "${emergency?.location ?: "Hoshangabad Road, Bhopal"}\nLandmark: ${emergency?.landmark ?: "Near Habibganj Crossing"}\nGPS: ${emergency?.latitude ?: 23.2120}, ${emergency?.longitude ?: 77.4345}"
+                        detail = "${emergency?.location ?: "Unavailable"}\nLandmark: ${emergency?.landmark ?: "Unavailable"}\nGPS: ${if (emergency?.latitude != null && emergency.longitude != null) "${emergency.latitude}, ${emergency.longitude}" else "Unavailable"}"
                     )
                     HorizontalDivider(color = DividerColor)
                     LocationInfoRow(
                         icon = Icons.Filled.LocalHospital,
                         iconTint = PrimaryPurple,
                         title = hospitalProfile.name,
-                        detail = "${hospitalProfile.address}\nGPS: ${hospitalProfile.latitude}, ${hospitalProfile.longitude}"
+                        detail = "${hospitalProfile.address.ifBlank { "Unavailable" }}\nGPS: ${hospitalProfile.latitude.ifBlank { "Unavailable" }}, ${hospitalProfile.longitude.ifBlank { "Unavailable" }}"
                     )
                     HorizontalDivider(color = DividerColor)
                     LocationInfoRow(

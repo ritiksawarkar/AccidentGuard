@@ -16,7 +16,7 @@ class NotificationHelper(private val context: Context) {
     companion object {
         const val GENERAL_CHANNEL_ID = "general_alerts"
         const val SAFETY_CHANNEL_ID = "safety_alerts"
-        const val CALL_CHANNEL_ID = "emergency_calls"
+        const val CALL_CHANNEL_ID = "emergency_invitations_v2"
     }
 
     init {
@@ -47,7 +47,9 @@ class NotificationHelper(private val context: Context) {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Incoming emergency voice call invitations"
-                setSound(null, null) // We might want custom sound or high priority ringing later
+                setSound(RingtonePlayer.sound,
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
                 enableVibration(true)
             }
 
@@ -58,67 +60,53 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
-    fun showCallInvitation(sessionId: Int, victimName: String) {
-        // Start ringtone
-        RingtonePlayer.startRinging(context)
+    private val manager get() = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
-        val fullScreenIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-            putExtra("session_id", sessionId)
-            putExtra("victim_name", victimName)
-            putExtra("navigate_to", "incoming_call")
-        }
-
-        val fullScreenPendingIntent = PendingIntent.getActivity(
-            context, sessionId, fullScreenIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val answerIntent = Intent(context, com.accidentguard.data.service.CallActionReceiver::class.java).apply {
-            action = com.accidentguard.data.service.CallActionReceiver.ACTION_ANSWER
-            putExtra(com.accidentguard.data.service.CallActionReceiver.EXTRA_SESSION_ID, sessionId)
-            putExtra(com.accidentguard.data.service.CallActionReceiver.EXTRA_VICTIM_NAME, victimName)
-        }
-        val answerPendingIntent = PendingIntent.getBroadcast(
-            context, sessionId + 1000, answerIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val declineIntent = Intent(context, com.accidentguard.data.service.CallActionReceiver::class.java).apply {
-            action = com.accidentguard.data.service.CallActionReceiver.ACTION_DECLINE
-            putExtra(com.accidentguard.data.service.CallActionReceiver.EXTRA_SESSION_ID, sessionId)
-        }
-        val declinePendingIntent = PendingIntent.getBroadcast(
-            context, sessionId + 2000, declineIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val builder = NotificationCompat.Builder(context, CALL_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_emergency)
-            .setContentTitle("Emergency Call Invitation")
-            .setContentText("Incoming call: $victimName needs help!")
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setFullScreenIntent(fullScreenPendingIntent, true)
-            .setAutoCancel(false) // Don't auto-cancel on tap, handle via actions/receiver
-            .setOngoing(true)
-            .setVibrate(longArrayOf(0, 500, 200, 500))
-            .addAction(R.drawable.ic_check, "Answer", answerPendingIntent)
-            .addAction(R.drawable.ic_close, "Decline", declinePendingIntent)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-
-        with(NotificationManagerCompat.from(context)) {
-            try {
-                notify(sessionId, builder.build())
-            } catch (e: SecurityException) {
-                // Handle missing permission
-            }
-        }
+    fun entry(id: Int, login: String, operation: String): PendingIntent {
+        val intent = Intent().setClassName(context, "com.accidentguard.PrivateCallEntry")
+            .setAction(operation).putExtra("session_id", id).putExtra("login", login)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+        return PendingIntent.getActivity(context, id, intent, flags)
     }
 
-    fun cancelCallNotification(sessionId: Int) {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.cancel(sessionId)
+    fun action(id: Int, login: String, operation: String): PendingIntent {
+        val intent = Intent(context, com.accidentguard.data.service.CallActionReceiver::class.java)
+            .setAction(operation).putExtra("session_id", id).putExtra("login", login)
+        return PendingIntent.getBroadcast(context, id, intent, flags)
+    }
+
+    fun showCallInvitation(id: Int, login: String, remaining: Long) {
+        if (remaining <= 0 || !manager.areNotificationsEnabled()) return
+        if (Build.VERSION.SDK_INT >= 26 &&
+            manager.getNotificationChannel(CALL_CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
+        val open = entry(id, login, "incoming")
+        val notification = NotificationCompat.Builder(context, CALL_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_emergency).setContentTitle("Emergency voice call")
+            .setContentText("Open to verify caller and respond")
+            .setCategory(NotificationCompat.CATEGORY_CALL).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH).setOnlyAlertOnce(true)
+            .setTimeoutAfter(remaining).setContentIntent(open).setAutoCancel(true)
+            .setSound(RingtonePlayer.sound)
+            .addAction(android.R.drawable.sym_action_call, "Accept", entry(id, login, "answer"))
+            .addAction(android.R.drawable.ic_delete, "Reject", action(id, login, "reject"))
+        if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) notification.setFullScreenIntent(open, true)
+        try {
+            manager.notify("emergency", id, notification.build())
+        } catch (_: SecurityException) { /* Android or the user disabled notifications. */ }
+    }
+
+    fun resumeCall(id: Int, login: String) {
+        val resume = NotificationCompat.Builder(context, GENERAL_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_emergency).setContentTitle("Check emergency call")
+            .setContentText("Tap to verify and reconnect").setContentIntent(entry(id, login, "active"))
+            .setOnlyAlertOnce(true).setAutoCancel(true).setTimeoutAfter(60000)
+        runCatching { manager.notify("emergency", id, resume.build()) }
+    }
+
+    fun cancelCallNotification(sessionId: Int) = manager.cancel("emergency", sessionId)
+    fun cancelAllCalls() {
+        manager.activeNotifications.filter { it.tag == "emergency" }.forEach { manager.cancel(it.tag, it.id) }
     }
 
     fun showNotification(title: String, message: String, isCritical: Boolean = false) {
@@ -126,7 +114,7 @@ class NotificationHelper(private val context: Context) {
         val priority = if (isCritical) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT
 
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
 
         val pendingIntent = PendingIntent.getActivity(

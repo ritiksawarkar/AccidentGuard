@@ -1,1050 +1,187 @@
 package com.accidentguard.data.service
 
-import android.app.Service
-import android.content.Context
-import android.content.Intent
-import android.os.Binder
-import android.os.Build
-import android.os.IBinder
-import android.util.Log
+import android.Manifest
+import android.app.*
+import android.content.*
+import android.content.pm.PackageManager
+import android.os.*
 import androidx.core.app.NotificationCompat
-import com.accidentguard.MainActivity
-import com.accidentguard.R
-import com.accidentguard.data.local.TokenManager
-import com.accidentguard.data.manager.LiveKitConnectionFailure
-import com.accidentguard.data.manager.LiveKitConnectionState
 import com.accidentguard.data.manager.LiveKitManager
-import com.accidentguard.data.repository.CallRepository
 import com.accidentguard.ui.notification.NotificationHelper
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class CallService : Service() {
-
     companion object {
-        private const val TAG = "CallService"
+        private const val CHANNEL = "voice_in_progress"
+        private const val NOTIFICATION = 999
+        fun permitted(context: Context) = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
 
-        const val NOTIFICATION_ID = 999
-
-        const val ACTION_START_CALL = "START_CALL"
-        const val ACTION_STOP_SERVICE = "STOP_CALL_SERVICE"
-
-        const val EXTRA_SESSION_ID = "session_id"
-        const val EXTRA_TOKEN = "token"
-        const val EXTRA_URL = "url"
-        const val EXTRA_VICTIM_NAME = "victim_name"
-
-        const val ACTION_TOGGLE_SPEAKER = "TOGGLE_SPEAKER"
-        const val ACTION_TOGGLE_MUTE = "TOGGLE_MUTE"
-
-        private const val PREFS_NAME = "call_service_prefs"
-
-        private const val KEY_SESSION_ID = "last_session_id"
-        private const val KEY_VICTIM_NAME = "last_victim_name"
-        private const val KEY_URL = "last_url"
-        private const val KEY_TOKEN = "last_token"
-
-        // Legacy key retained for migration/compatibility.
-        private const val KEY_TERMINAL_SESSION_ID = "terminal_session_id"
-        private const val KEY_TERMINAL_SESSION_IDS = "terminal_session_ids"
-
-        private const val DISCONNECT_TIMEOUT = 5000L
-
-        private val TERMINAL_STATUSES = setOf(
-            "ENDED",
-            "COMPLETED",
-            "CANCELLED",
-            "CANCELED",
-            "EXPIRED",
-            "FAILED",
-            "REJECTED",
-            "DECLINED",
-            "ALL_CONTACTS_UNREACHABLE",
-            "TERMINATED"
-        )
-
-        fun startService(
-            context: Context,
-            sessionId: Int,
-            token: String,
-            url: String,
-            victimName: String
-        ) {
-            val intent = Intent(
-                context,
-                CallService::class.java
-            ).apply {
-                action = ACTION_START_CALL
-                putExtra(EXTRA_SESSION_ID, sessionId)
-                putExtra(EXTRA_TOKEN, token)
-                putExtra(EXTRA_URL, url)
-                putExtra(EXTRA_VICTIM_NAME, victimName)
+        // Called only from the resumed, visible call destination.
+        fun start(context: Context, id: Int) {
+            val login = CallRuntime.login() ?: return
+            if (id <= 0 || CallRuntime.stopped(id)) return
+            if (CallRuntime.busy(id)) {
+                CallRuntime.feedback.value = id to "Another call is already active"
+                return
             }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            if (CallRuntime.service.value?.sessionId == id || CallRuntime.starting == id) return
+            if (!permitted(context)) {
+                CallRuntime.feedback.value = id to "Microphone permission required"
+                return
+            }
+            CallRuntime.starting = id
+            CallRuntime.feedback.value = null
+            val intent = Intent(context, CallService::class.java)
+                .putExtra("id", id).putExtra("login", login.instance)
+            try {
+                val service = if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+                    else context.startService(intent)
+                check(service != null)
+            } catch (_: RuntimeException) {
+                CallRuntime.starting = null
+                CallRuntime.feedback.value = id to "Unable to start audio. Keep this screen open and retry."
             }
         }
-
-        fun stopService(context: Context, sessionId: Int) {
-            val intent = Intent(
-                context,
-                CallService::class.java
-            ).apply {
-                action = ACTION_STOP_SERVICE
-                putExtra(EXTRA_SESSION_ID, sessionId)
-            }
-
-            context.startService(intent)
-        }
     }
 
-    private val binder = CallServiceBinder()
+    internal var sessionId = -1
+        private set
+    internal val name = MutableStateFlow("Checking call…")
+    internal val reconnecting = MutableStateFlow(false)
+    internal val manager = MutableStateFlow<LiveKitManager?>(null)
+    private var peer: Int? = null
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var login: CallLogin? = null
 
-    private val serviceScope =
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    override fun onBind(intent: Intent?) = null
 
-    /**
-     * Serializes actual LiveKit connect/disconnect operations.
-     */
-    private val lifecycleMutex = Mutex()
-
-    private lateinit var liveKitManager: LiveKitManager
-
-    private var currentSessionId = -1
-    private var victimName = "Emergency Contact"
-
-    private var startJob: Job? = null
-    private var stopJob: Job? = null
-
-    /**
-     * Invalidates stale backend and connection operations.
-     */
-    private var lifecycleGeneration = 0
-
-    private val tokenManager by lazy {
-        TokenManager(applicationContext)
-    }
-
-    private val repository by lazy {
-        CallRepository(
-            com.accidentguard.data.api.RetrofitClient.apiService
-        )
-    }
-
-    inner class CallServiceBinder : Binder() {
-        fun getService(): CallService = this@CallService
-    }
-
-    override fun onCreate() {
-        super.onCreate()
-
-        liveKitManager = LiveKitManager(applicationContext)
-
-        serviceScope.launch {
-            combine(
-                liveKitManager.isMicEnabled,
-                liveKitManager.isSpeakerphoneEnabled
-            ) { _, _ -> Unit }.collect {
-                if (currentSessionId > 0) {
-                    startCallForeground(victimName)
-                }
-            }
-        }
-
-        // Asynchronous LiveKit failures are reported separately from connect().
-        serviceScope.launch {
-            liveKitManager.connectionFailures.collect { failure ->
-                handleLiveKitFailure(failure)
-            }
-        }
-
-        Log.d(TAG, "CallService created")
-    }
-
-    override fun onBind(intent: Intent?): IBinder = binder
-
-    override fun onStartCommand(
-        intent: Intent?,
-        flags: Int,
-        startId: Int
-    ): Int {
-
-        if (intent == null) {
-            Log.w(TAG, "Service restarted with null intent")
-            restoreCall()
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val id = intent?.getIntExtra("id", -1) ?: -1
+        val user = CallRuntime.login()
+        if (sessionId > 0) return START_NOT_STICKY
+        if (id <= 0 || user == null || user.instance != intent?.getStringExtra("login") ||
+            CallRuntime.starting != id || CallRuntime.stopped(id)) {
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-
-        when (intent.action) {
-
-            ACTION_START_CALL -> {
-                handleStartCall(intent)
-                return START_NOT_STICKY
+        sessionId = id
+        login = user
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        CallRuntime.service.value = this
+        CallRuntime.starting = null
+        try {
+            check(permitted(this))
+            val helper = NotificationHelper(this)
+            helper.cancelCallNotification(id)
+            if (Build.VERSION.SDK_INT >= 26) {
+                getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+                    NotificationChannel(CHANNEL, "Emergency audio", NotificationManager.IMPORTANCE_LOW))
             }
-
-            ACTION_STOP_SERVICE -> {
-                val requestedSessionId =
-                    intent.getIntExtra(EXTRA_SESSION_ID, -1)
-
-                handleStopRequest(requestedSessionId)
-                return START_NOT_STICKY
+            val notification = NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.sym_call_incoming)
+                .setContentTitle("Emergency voice call")
+                .setContentText("Open call for audio status and controls")
+                .setContentIntent(helper.entry(id, user.instance, "active"))
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "End", helper.action(id, user.instance, "end"))
+                .setOngoing(true).setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build()
+            startForeground(NOTIFICATION, notification)
+            CallRuntime.remember(id)
+            scope.launch {
+                try { runSession(id, user) }
+                catch (_: TimeoutCancellationException) { fail(id, "Audio connection timed out") }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { fail(id, "Audio unavailable. Check your connection and retry.") }
             }
-
-            ACTION_TOGGLE_SPEAKER -> {
-                if (currentSessionId > 0) {
-                    liveKitManager.toggleSpeakerphone(
-                        !liveKitManager.isSpeakerphoneEnabled.value
-                    )
-                }
-                return START_NOT_STICKY
-            }
-
-            ACTION_TOGGLE_MUTE -> {
-                if (currentSessionId > 0) {
-                    liveKitManager.enableMicrophone(
-                        !liveKitManager.isMicEnabled.value
-                    )
-                }
-                return START_NOT_STICKY
-            }
-
-            else -> {
-                Log.w(TAG, "Unknown service action: ${intent.action}")
-            }
+        } catch (_: RuntimeException) {
+            fail(id, "Audio service unavailable. Check microphone permission and retry.")
         }
-
         return START_NOT_STICKY
     }
 
-    // ---------------------------------------------------------
-    // START CALL
-    // ---------------------------------------------------------
+    private fun current(id: Int, user: CallLogin) =
+        user.valid() && sessionId == id && login === user && !CallRuntime.stopped(id)
 
-    private fun handleStartCall(intent: Intent) {
-
-        val sessionId = intent.getIntExtra(EXTRA_SESSION_ID, -1)
-        val suppliedToken = intent.getStringExtra(EXTRA_TOKEN)
-        val suppliedUrl = intent.getStringExtra(EXTRA_URL)
-
-        val name = intent.getStringExtra(EXTRA_VICTIM_NAME)
-            ?: "Emergency Contact"
-
-        if (sessionId <= 0) {
-            Log.e(TAG, "Invalid session ID")
-            return
-        }
-
-        if (isSessionTerminalLocally(sessionId)) {
-            Log.w(TAG, "Blocked locally terminal session $sessionId")
-            return
-        }
-
-        if (
-            currentSessionId > 0 &&
-            currentSessionId != sessionId
-        ) {
-            Log.w(
-                TAG,
-                "Ignoring start for $sessionId; " +
-                        "session $currentSessionId is active"
-            )
-            return
-        }
-
-        if (
-            currentSessionId == sessionId &&
-            startJob?.isActive == true
-        ) {
-            Log.d(TAG, "Start already running for $sessionId")
-            return
-        }
-
-        val connectionState = liveKitManager.connectionState.value
-
-        if (
-            currentSessionId == sessionId &&
-            (
-                    connectionState is LiveKitConnectionState.Connected ||
-                            connectionState is LiveKitConnectionState.Connecting ||
-                            connectionState is LiveKitConnectionState.Reconnecting ||
-                            connectionState is LiveKitConnectionState.InCall ||
-                            connectionState is LiveKitConnectionState.WaitingForParticipant
-                    )
-        ) {
-            Log.d(TAG, "Session $sessionId is already active in LiveKit")
-            return
-        }
-
-        lifecycleGeneration++
-        val generation = lifecycleGeneration
-
-        /*
-         * Do not cancel an existing Stop job.
-         * The new Start waits for it before attempting LiveKit connect.
-         */
-        val previousStopJob = stopJob
-
-        currentSessionId = sessionId
-        victimName = name
-
-        startCallForeground(name)
-
-        startJob = serviceScope.launch {
-
-            try {
-                previousStopJob?.join()
-
-                if (!isCurrentOperation(sessionId, generation)) {
-                    return@launch
+    private suspend fun runSession(id: Int, user: CallLogin) {
+        var lastVerified = SystemClock.elapsedRealtime()
+        var wait = 2000L
+        while (current(id, user)) {
+            val reply = try { withTimeoutOrNull(8000) { user.api.getCallDetails(user.auth, id) } }
+                catch (_: java.io.IOException) { null }
+            if (!current(id, user)) return
+            val call = reply?.body()
+            if (reply?.code() in listOf(401, 403, 404, 409) ||
+                call != null && (call.id != id || !call.canJoin(user.uid))) {
+                CallRuntime.terminal(id, call?.let { outcome(it.status, it.outcome) } ?: "Call unavailable")
+                return
+            }
+            if (call == null) {
+                reconnecting.value = true
+                if (SystemClock.elapsedRealtime() - lastVerified > 60000) {
+                    fail(id, "Server unavailable. Audio stopped. Retry to verify the call.")
+                    return
                 }
-
-                lifecycleMutex.withLock {
-                    if (!isCurrentOperation(sessionId, generation)) {
-                        return@withLock
-                    }
-
-                    startVerifiedSession(
-                        sessionId = sessionId,
-                        name = name,
-                        suppliedToken = suppliedToken,
-                        suppliedUrl = suppliedUrl,
-                        generation = generation
-                    )
+                delay(wait)
+                wait = (wait * 2).coerceAtMost(15000)
+                continue
+            }
+            lastVerified = SystemClock.elapsedRealtime()
+            reconnecting.value = false
+            name.value = call.peerName(user.uid)
+            peer = if (call.victimUserId.toLong() == user.uid) call.winningContactUserId else call.victimUserId
+            if (manager.value == null) {
+                val response = user.api.getCallToken(user.auth, id)
+                if (!current(id, user)) return
+                val credentials = response.body()
+                if (credentials == null || credentials.roomName != call.livekitRoomName ||
+                    credentials.participantIdentity != user.uid.toString()) {
+                    if (response.code() in listOf(401,403,404,409)) CallRuntime.terminal(id, "Call closed or access expired")
+                    else fail(id, "Audio credentials unavailable. Retry.")
+                    return
                 }
-
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(
-                    TAG,
-                    "Start operation failed for session $sessionId",
-                    e
-                )
-
-                handleRecoverableFailure(
-                    sessionId,
-                    generation,
-                    e.message ?: "Unable to start call"
-                )
+                val media = LiveKitManager(applicationContext, scope)
+                manager.value = media
+                media.connect(credentials.livekitUrl, credentials.token, credentials.participantIdentity, credentials.roomName)
+                if (!current(id, user)) { media.release(); return }
+                scope.launch {
+                    try {
+                        while (current(id, user)) {
+                            if (!permitted(this@CallService) || !media.sample(peer)) {
+                                fail(id, "Audio disconnected. Check permission and retry.")
+                                return@launch
+                            }
+                            delay(500)
+                        }
+                    } catch (_: RuntimeException) { fail(id, "Audio interrupted. Retry.") }
+                }
             }
+            wait = 2000
+            delay(if (call.status == "CONNECTED") 9000 else 3000)
         }
     }
 
-    private suspend fun startVerifiedSession(
-        sessionId: Int,
-        name: String,
-        suppliedToken: String?,
-        suppliedUrl: String?,
-        generation: Int
-    ) {
-
-        if (!isCurrentOperation(sessionId, generation)) return
-
-        val authToken = tokenManager.getAuthToken()
-
-        if (authToken.isNullOrBlank()) {
-            handleRecoverableFailure(
-                sessionId,
-                generation,
-                "Authentication unavailable. Open the app and retry."
-            )
-            return
-        }
-
-        val detailsResponse = repository.getCallDetails(
-            "Bearer $authToken",
-            sessionId
-        )
-
-        if (!isCurrentOperation(sessionId, generation)) return
-
-        if (!detailsResponse.isSuccessful) {
-            handleRecoverableFailure(
-                sessionId,
-                generation,
-                "Session verification failed (${detailsResponse.code()})"
-            )
-            return
-        }
-
-        val details = detailsResponse.body()
-
-        if (details == null) {
-            handleRecoverableFailure(
-                sessionId,
-                generation,
-                "Backend returned an empty session response"
-            )
-            return
-        }
-
-        val backendStatus = details.status
-            ?.trim()
-            ?.uppercase()
-
-        if (backendStatus in TERMINAL_STATUSES) {
-            Log.w(
-                TAG,
-                "Backend confirms terminal session $sessionId: $backendStatus"
-            )
-
-            finishTerminalSessionFromStart(
-                sessionId,
-                generation
-            )
-            return
-        }
-
-        if (!isCurrentOperation(sessionId, generation)) return
-
-        var finalToken = suppliedToken
-        var finalUrl = suppliedUrl
-
-        if (
-            finalToken.isNullOrBlank() ||
-            finalUrl.isNullOrBlank()
-        ) {
-            val tokenResponse = repository.getCallToken(
-                "Bearer $authToken",
-                sessionId
-            )
-
-            if (!isCurrentOperation(sessionId, generation)) return
-
-            if (!tokenResponse.isSuccessful) {
-                handleRecoverableFailure(
-                    sessionId,
-                    generation,
-                    "Call token request failed (${tokenResponse.code()})"
-                )
-                return
-            }
-
-            val tokenBody = tokenResponse.body()
-
-            if (tokenBody == null) {
-                handleRecoverableFailure(
-                    sessionId,
-                    generation,
-                    "Backend returned an empty call token response"
-                )
-                return
-            }
-
-            finalToken = tokenBody.token
-            finalUrl = tokenBody.livekitUrl
-        }
-
-        if (
-            finalToken.isNullOrBlank() ||
-            finalUrl.isNullOrBlank()
-        ) {
-            handleRecoverableFailure(
-                sessionId,
-                generation,
-                "LiveKit token or URL is unavailable"
-            )
-            return
-        }
-
-        if (!isCurrentOperation(sessionId, generation)) return
-
-        persistCallData(
-            sessionId,
-            name,
-            finalUrl,
-            finalToken
-        )
-
-        Log.d(TAG, "Connecting LiveKit session $sessionId")
-
-        liveKitManager.connect(
-            url = finalUrl,
-            token = finalToken,
-            isVictim = true,
-            sessionId = sessionId
-        )
-
-        if (isCurrentOperation(sessionId, generation)) {
-            startCallForeground(name)
-        }
+    private fun fail(id: Int, message: String) {
+        if (sessionId != id) return
+        CallRuntime.feedback.value = id to message
+        release()
     }
 
-    private fun isCurrentOperation(
-        sessionId: Int,
-        generation: Int
-    ): Boolean {
-        return currentSessionId == sessionId &&
-                lifecycleGeneration == generation
-    }
-
-    // ---------------------------------------------------------
-    // RECOVERABLE FAILURE
-    // ---------------------------------------------------------
-
-    /**
-     * A network/API/token failure does not prove that the backend
-     * call session has ended. Keep persisted session data.
-     */
-    private fun handleRecoverableFailure(
-        sessionId: Int,
-        generation: Int,
-        message: String
-    ) {
-        if (!isCurrentOperation(sessionId, generation)) {
-            return
-        }
-
-        Log.w(
-            TAG,
-            "Recoverable failure for session $sessionId: $message"
-        )
-
-        startCallForeground(
-            victimName,
-            "Connection unavailable. Open app to retry."
-        )
-    }
-
-    private fun handleLiveKitFailure(
-        failure: LiveKitConnectionFailure
-    ) {
-        val failedSessionId = failure.sessionId
-
-        if (failedSessionId == null) {
-            Log.w(TAG, "LiveKit failure without session ID: ${failure.message}")
-            return
-        }
-
-        if (failedSessionId != currentSessionId) {
-            Log.d(
-                TAG,
-                "Ignoring stale LiveKit failure for $failedSessionId"
-            )
-            return
-        }
-
-        handleRecoverableFailure(
-            failedSessionId,
-            lifecycleGeneration,
-            failure.message
-        )
-    }
-
-    // ---------------------------------------------------------
-    // STOP CALL
-    // ---------------------------------------------------------
-
-    private fun handleStopRequest(requestedSessionId: Int) {
-
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val savedSessionId = prefs.getInt(KEY_SESSION_ID, -1)
-
-        if (requestedSessionId > 0) {
-
-            if (
-                currentSessionId > 0 &&
-                currentSessionId != requestedSessionId
-            ) {
-                Log.w(
-                    TAG,
-                    "Ignoring stale stop $requestedSessionId; " +
-                            "active session is $currentSessionId"
-                )
-                return
-            }
-
-            if (
-                currentSessionId == -1 &&
-                savedSessionId > 0 &&
-                savedSessionId != requestedSessionId
-            ) {
-                Log.w(
-                    TAG,
-                    "Ignoring stop for $requestedSessionId; " +
-                            "persisted session is $savedSessionId"
-                )
-                return
-            }
-        }
-
-        val sessionToStop = when {
-            requestedSessionId > 0 -> requestedSessionId
-            currentSessionId > 0 -> currentSessionId
-            savedSessionId > 0 -> savedSessionId
-            else -> -1
-        }
-
-        if (sessionToStop <= 0) {
-            Log.d(TAG, "No session to stop")
-            return
-        }
-
-        /*
-         * Explicit stop is terminal locally.
-         * This is intentionally different from an API/network failure.
-         */
-        markSessionTerminal(sessionToStop)
-
-        scheduleStop(
-            sessionId = sessionToStop,
-            markTerminal = true,
-            clearPersistedData = true
-        )
-    }
-
-    private fun finishTerminalSessionFromStart(
-        sessionId: Int,
-        expectedGeneration: Int
-    ) {
-        if (!isCurrentOperation(sessionId, expectedGeneration)) {
-            return
-        }
-
-        markSessionTerminal(sessionId)
-
-        scheduleStop(
-            sessionId = sessionId,
-            markTerminal = true,
-            clearPersistedData = true,
-            cancelCurrentStart = false
-        )
-    }
-
-    private fun scheduleStop(
-        sessionId: Int,
-        markTerminal: Boolean,
-        clearPersistedData: Boolean,
-        cancelCurrentStart: Boolean = true
-    ) {
-
+    internal fun release() {
         if (sessionId <= 0) return
-
-        val oldStartJob = startJob
-
-        lifecycleGeneration++
-        val stoppingGeneration = lifecycleGeneration
-
-        if (cancelCurrentStart) {
-            oldStartJob?.cancel()
-        }
-
-        if (markTerminal) {
-            markSessionTerminal(sessionId)
-        }
-
-        if (currentSessionId == sessionId) {
-            currentSessionId = -1
-        }
-
-        if (clearPersistedData) {
-            clearCallDataIfMatches(sessionId)
-        }
-
-        removeForegroundNotification()
-
-        val previousStop = stopJob
-
-        stopJob = serviceScope.launch {
-
-            try {
-                previousStop?.join()
-
-                if (cancelCurrentStart) {
-                    oldStartJob?.join()
-                }
-
-                lifecycleMutex.withLock {
-                    withTimeout(DISCONNECT_TIMEOUT) {
-                        liveKitManager.disconnect(
-                            expectedSessionId = sessionId
-                        )
-                    }
-                }
-
-                Log.d(TAG, "Stop completed for session $sessionId")
-
-            } catch (e: TimeoutCancellationException) {
-                Log.w(TAG, "Disconnect timed out for session $sessionId")
-
-            } catch (e: CancellationException) {
-                throw e
-
-            } catch (e: Exception) {
-                Log.e(TAG, "Disconnect failed for session $sessionId", e)
-
-            } finally {
-                if (
-                    lifecycleGeneration == stoppingGeneration &&
-                    currentSessionId == -1
-                ) {
-                    removeForegroundNotification()
-                    stopSelf()
-
-                    Log.d(TAG, "CallService stopped")
-                } else {
-                    Log.d(
-                        TAG,
-                        "Old Stop finished; newer lifecycle operation exists"
-                    )
-                }
-            }
-        }
+        val id = sessionId
+        sessionId = -1
+        scope.cancel()
+        manager.value?.release()
+        manager.value = null
+        if (CallRuntime.service.value === this) CallRuntime.service.value = null
+        CallRuntime.forget(id)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
-
-    // ---------------------------------------------------------
-    // TERMINAL SESSION STORAGE
-    // ---------------------------------------------------------
-
-    private fun isSessionTerminalLocally(sessionId: Int): Boolean {
-        if (sessionId <= 0) return false
-
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-
-        val legacyId = prefs.getInt(
-            KEY_TERMINAL_SESSION_ID,
-            -1
-        )
-
-        if (legacyId == sessionId) return true
-
-        val terminalIds = prefs.getStringSet(
-            KEY_TERMINAL_SESSION_IDS,
-            emptySet()
-        ) ?: emptySet()
-
-        return sessionId.toString() in terminalIds
-    }
-
-    private fun markSessionTerminal(sessionId: Int) {
-        if (sessionId <= 0) return
-
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-
-        val terminalIds = prefs.getStringSet(
-            KEY_TERMINAL_SESSION_IDS,
-            emptySet()
-        )?.toMutableSet() ?: mutableSetOf()
-
-        terminalIds.add(sessionId.toString())
-
-        // Keep the local set bounded.
-        while (terminalIds.size > 50) {
-            terminalIds.remove(terminalIds.first())
-        }
-
-        prefs.edit()
-            .putInt(KEY_TERMINAL_SESSION_ID, sessionId)
-            .putStringSet(KEY_TERMINAL_SESSION_IDS, terminalIds)
-            .apply()
-    }
-
-    // ---------------------------------------------------------
-    // NOTIFICATION
-    // ---------------------------------------------------------
-
-    private fun startCallForeground(
-        name: String,
-        statusText: String = "Talking with $name"
-    ) {
-
-        val sessionId = currentSessionId
-
-        if (sessionId <= 0) return
-
-        val notificationIntent = Intent(
-            this,
-            MainActivity::class.java
-        ).apply {
-            flags =
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP
-
-            putExtra("navigate_to", "active_call")
-            putExtra("session_id", sessionId)
-            putExtra("victim_name", name)
-        }
-
-        val contentPendingIntent =
-            android.app.PendingIntent.getActivity(
-                this,
-                sessionId,
-                notificationIntent,
-                android.app.PendingIntent.FLAG_IMMUTABLE or
-                        android.app.PendingIntent.FLAG_UPDATE_CURRENT
-            )
-
-        val endIntent = Intent(
-            this,
-            CallActionReceiver::class.java
-        ).apply {
-            action = CallActionReceiver.ACTION_END_CALL
-            putExtra(
-                CallActionReceiver.EXTRA_SESSION_ID,
-                sessionId
-            )
-        }
-
-        val endPendingIntent =
-            android.app.PendingIntent.getBroadcast(
-                this,
-                sessionId + 1000,
-                endIntent,
-                android.app.PendingIntent.FLAG_IMMUTABLE or
-                        android.app.PendingIntent.FLAG_UPDATE_CURRENT
-            )
-
-        val speakerIntent = Intent(
-            this,
-            CallService::class.java
-        ).apply {
-            action = ACTION_TOGGLE_SPEAKER
-        }
-
-        val speakerPendingIntent =
-            android.app.PendingIntent.getService(
-                this,
-                sessionId + 2000,
-                speakerIntent,
-                android.app.PendingIntent.FLAG_IMMUTABLE or
-                        android.app.PendingIntent.FLAG_UPDATE_CURRENT
-            )
-
-        val muteIntent = Intent(
-            this,
-            CallService::class.java
-        ).apply {
-            action = ACTION_TOGGLE_MUTE
-        }
-
-        val mutePendingIntent =
-            android.app.PendingIntent.getService(
-                this,
-                sessionId + 3000,
-                muteIntent,
-                android.app.PendingIntent.FLAG_IMMUTABLE or
-                        android.app.PendingIntent.FLAG_UPDATE_CURRENT
-            )
-
-        val micEnabled = liveKitManager.isMicEnabled.value
-        val speakerEnabled = liveKitManager.isSpeakerphoneEnabled.value
-
-        val notification = NotificationCompat.Builder(
-            this,
-            NotificationHelper.CALL_CHANNEL_ID
-        )
-            .setContentTitle("Active Emergency Call")
-            .setContentText(statusText)
-            .setSmallIcon(R.drawable.ic_emergency)
-            .setOngoing(true)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setContentIntent(contentPendingIntent)
-            .setUsesChronometer(true)
-            .setShowWhen(true)
-            .addAction(
-                if (micEnabled) R.drawable.ic_mic
-                else R.drawable.ic_mic_off,
-                if (micEnabled) "Mute" else "Unmute",
-                mutePendingIntent
-            )
-            .addAction(
-                if (speakerEnabled) R.drawable.ic_volume_up
-                else R.drawable.ic_volume_down,
-                if (speakerEnabled) "Speaker Off" else "Speaker On",
-                speakerPendingIntent
-            )
-            .addAction(
-                R.drawable.ic_call_end,
-                "End Call",
-                endPendingIntent
-            )
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setOnlyAlertOnce(true)
-            .build()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                android.content.pm.ServiceInfo
-                    .FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
-    }
-
-    private fun removeForegroundNotification() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
-    }
-
-    // ---------------------------------------------------------
-    // SERVICE ACCESS
-    // ---------------------------------------------------------
-
-    fun getLiveKitManager(): LiveKitManager = liveKitManager
-
-    // ---------------------------------------------------------
-    // PERSISTENCE
-    // ---------------------------------------------------------
-
-    private fun persistCallData(
-        sessionId: Int,
-        name: String,
-        url: String,
-        token: String
-    ) {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .edit()
-            .putInt(KEY_SESSION_ID, sessionId)
-            .putString(KEY_VICTIM_NAME, name)
-            .putString(KEY_URL, url)
-            .putString(KEY_TOKEN, token)
-            .apply()
-    }
-
-    private fun clearCallDataIfMatches(sessionId: Int) {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val savedSessionId = prefs.getInt(KEY_SESSION_ID, -1)
-
-        if (savedSessionId != sessionId) {
-            Log.d(
-                TAG,
-                "Preserving persisted data for session $savedSessionId"
-            )
-            return
-        }
-
-        prefs.edit()
-            .remove(KEY_SESSION_ID)
-            .remove(KEY_VICTIM_NAME)
-            .remove(KEY_URL)
-            .remove(KEY_TOKEN)
-            .apply()
-
-        Log.d(TAG, "Saved call data cleared for $sessionId")
-    }
-
-    // ---------------------------------------------------------
-    // RESTORE CALL
-    // ---------------------------------------------------------
-
-    private fun restoreCall() {
-
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-
-        val sessionId = prefs.getInt(KEY_SESSION_ID, -1)
-
-        val name = prefs.getString(
-            KEY_VICTIM_NAME,
-            "Emergency Contact"
-        ) ?: "Emergency Contact"
-
-        val url = prefs.getString(KEY_URL, null)
-        val token = prefs.getString(KEY_TOKEN, null)
-
-        if (sessionId <= 0) {
-            Log.w(TAG, "No saved session to restore")
-            stopSelf()
-            return
-        }
-
-        if (isSessionTerminalLocally(sessionId)) {
-            Log.w(TAG, "Saved session $sessionId is locally terminal")
-            clearCallDataIfMatches(sessionId)
-            stopSelf()
-            return
-        }
-
-        if (currentSessionId > 0) {
-            Log.w(TAG, "Cannot restore while another session is active")
-            return
-        }
-
-        lifecycleGeneration++
-        val generation = lifecycleGeneration
-
-        val previousStopJob = stopJob
-
-        currentSessionId = sessionId
-        victimName = name
-
-        startCallForeground(
-            name,
-            "Restoring emergency call..."
-        )
-
-        startJob = serviceScope.launch {
-
-            try {
-                previousStopJob?.join()
-
-                if (!isCurrentOperation(sessionId, generation)) {
-                    return@launch
-                }
-
-                lifecycleMutex.withLock {
-                    if (!isCurrentOperation(sessionId, generation)) {
-                        return@withLock
-                    }
-
-                    startVerifiedSession(
-                        sessionId = sessionId,
-                        name = name,
-                        suppliedToken = token,
-                        suppliedUrl = url,
-                        generation = generation
-                    )
-                }
-
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Restore failed for session $sessionId", e)
-
-                handleRecoverableFailure(
-                    sessionId,
-                    generation,
-                    e.message ?: "Unable to restore call"
-                )
-            }
-        }
-    }
-
-    // ---------------------------------------------------------
-    // DESTROY
-    // ---------------------------------------------------------
 
     override fun onDestroy() {
-        Log.d(TAG, "CallService destroyed")
-
-        startJob?.cancel()
-        stopJob?.cancel()
-
-        if (::liveKitManager.isInitialized) {
-            liveKitManager.dispose()
-        }
-
-        serviceScope.cancel()
-
+        release()
         super.onDestroy()
     }
 }

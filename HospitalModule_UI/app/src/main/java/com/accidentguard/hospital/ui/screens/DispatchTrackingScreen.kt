@@ -231,7 +231,7 @@ fun DispatchTrackingScreen(
 
                         val subText = when {
                             step == DispatchStep.ON_THE_WAY && (isCurrent || isCompleted) ->
-                                "ETA: ${dispatchRecord.etaMinutes} min (${dispatchRecord.distanceKm} km)"
+                                "ETA and distance unavailable"
                             dispatchRecord.stepTimestamps.containsKey(step) ->
                                 dispatchRecord.stepTimestamps[step]
                             else -> null
@@ -325,7 +325,7 @@ fun DispatchTrackingScreen(
                     onUpdateStep(dispatchRecord.emergencyId, selectedStep)
                     showStepDialog = false
                     scope.launch {
-                        snackbarHostState.showSnackbar("Dispatch status updated to ${selectedStep.label}")
+                        snackbarHostState.showSnackbar("Standalone mode cannot update dispatch status.")
                     }
                 }) {
                     Text("Update", color = PrimaryPurple, fontWeight = FontWeight.Bold)

@@ -53,7 +53,9 @@ object RetrofitClient {
     private val okHttpClient = OkHttpClient.Builder()
         .addInterceptor(authInterceptor)
         .addInterceptor { chain ->
-            if (chain.request().url.encodedPath.contains("/api/hospitals/nearby")) {
+            // Even HEADERS logs the URL, including the phone coordinates in this request.
+            if (listOf("/api/hospitals/nearby", "/api/auth/", "/api/contacts", "/api/calls/", "/api/accidents")
+                .any { chain.request().url.encodedPath.contains(it) }) {
                 chain.proceed(chain.request())
             } else loggingInterceptor.intercept(chain)
         }

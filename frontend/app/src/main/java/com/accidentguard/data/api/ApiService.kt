@@ -72,6 +72,15 @@ interface ApiService {
     ): Response<ApiResponse<Accident>>
 
     // Emergency Contacts
+    @POST("api/contacts/pairing")
+    suspend fun pairing(@Header("Authorization") auth: String): Response<ApiResponse<Map<String, String>>>
+
+    @POST("api/contacts/invitations/{id}/revoke")
+    suspend fun revokeInvitation(@Header("Authorization") auth: String, @Path("id") id: Long): Response<ApiResponse<Unit>>
+
+    @GET("api/accidents/request/{id}")
+    suspend fun lookupReport(@Header("Authorization") auth: String, @Path("id") id: String): Response<ApiResponse<Accident>>
+
     @GET("api/contacts")
     suspend fun getContacts(@Header("Authorization") authHeader: String): Response<ApiResponse<List<EmergencyContact>>>
 

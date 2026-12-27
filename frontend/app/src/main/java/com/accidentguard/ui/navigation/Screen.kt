@@ -42,16 +42,11 @@ sealed class Screen(val route: String) {
     object SecuritySettings : Screen("security_settings")
 
     // Emergency Call Screens (Preserved)
-    object IncomingCall : Screen("incoming_call/{sessionId}?autoAccept={autoAccept}&victimName={victimName}") {
-        fun createRoute(sessionId: Int, autoAccept: Boolean = false, victimName: String? = null) = 
-            "incoming_call/$sessionId?autoAccept=$autoAccept${if (victimName != null) "&victimName=$victimName" else ""}"
+    object IncomingCall : Screen("incoming_call/{sessionId}?autoAccept={autoAccept}") {
+        fun createRoute(sessionId: Int, autoAccept: Boolean = false) =
+            "incoming_call/$sessionId?autoAccept=$autoAccept"
     }
-    object ActiveCall : Screen("active_call/{sessionId}/{token}/{livekitUrl}?victimName={victimName}") {
-        fun createRoute(sessionId: Int, token: String, livekitUrl: String, victimName: String? = null) = 
-            "active_call/$sessionId/$token/${android.util.Base64.encodeToString(livekitUrl.toByteArray(), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)}${if (victimName != null) "?victimName=$victimName" else ""}"
-    }
-    
-    object ActiveCallTransition : Screen("active_call_transition/{sessionId}?victimName={victimName}") {
-        fun createRoute(sessionId: Int, victimName: String? = null) = "active_call_transition/$sessionId${if (victimName != null) "?victimName=$victimName" else ""}"
+    object ActiveCall : Screen("active_call/{sessionId}") {
+        fun createRoute(sessionId: Int) = "active_call/$sessionId"
     }
 }

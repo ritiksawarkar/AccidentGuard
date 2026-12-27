@@ -4,9 +4,9 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.accidentguard.data.local.TokenManager
-import com.accidentguard.data.sync.LiveSyncHub
 import com.accidentguard.data.repository.AuthRepository
 import com.accidentguard.data.repository.UnifiedLoginResult
+import com.accidentguard.data.sync.LiveSyncHub
 import com.accidentguard.ui.notification.NotificationHelper
 import com.accidentguard.data.api.RetrofitClient
 import com.accidentguard.data.model.FcmTokenRequest
@@ -39,7 +39,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _uiState.value = AuthUiState.Loading
-            val is2FAEnabledLocally = tokenManager.is2FAEnabled()
+
 
             val session = LiveSyncHub.routeSession.value.generation
             val result = repo.loginUnified(email.trim(), pass)
@@ -49,20 +49,12 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             }
             when (result) {
                 is UnifiedLoginResult.UserSuccess -> {
-                    if (is2FAEnabledLocally) {
-                        _uiState.value = AuthUiState.Requires2FA(email, "user")
-                    } else {
-                        completeUserLogin(result)
-                        notificationHelper.showNotification("Login Success", "Welcome back to Accident Guard!")
-                    }
+                    completeUserLogin(result)
+                    notificationHelper.showNotification("Login Success", "Welcome back to Accident Guard!")
                 }
                 is UnifiedLoginResult.HospitalSuccess -> {
-                    if (is2FAEnabledLocally) {
-                        _uiState.value = AuthUiState.Requires2FA(email, "hospital")
-                    } else {
-                        completeHospitalLogin(result)
-                        notificationHelper.showNotification("Hospital Login", "Emergency unit connected successfully.")
-                    }
+                    completeHospitalLogin(result)
+                    notificationHelper.showNotification("Hospital Login", "Emergency unit connected successfully.")
                 }
                 is UnifiedLoginResult.Error -> {
                     _uiState.value = AuthUiState.Error(result.message)
@@ -80,7 +72,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             phone = user.phoneNumber,
             userId = user.id
         )
-        syncFcmToken(result.data.accessToken)
+        com.accidentguard.data.service.CallRuntime.register()
         _uiState.value = AuthUiState.Success("Welcome back, ${user.fullName}!", role = "user")
     }
 
@@ -94,44 +86,12 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = AuthUiState.Success("Hospital unit connected: ${hospLoginData.hospital.name}", role = "hospital")
     }
 
-    private fun syncFcmToken(jwtToken: String) {
-        FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
-            if (task.isSuccessful) {
-                val fcmToken = task.result
-                viewModelScope.launch {
-                    try {
-                        RetrofitClient.apiService.updateFcmToken(
-                            authHeader = "Bearer $jwtToken",
-                            request = FcmTokenRequest(fcmToken)
-                        )
-                    } catch (e: Exception) {
-                        // Silent fail for token sync to not block login
-                    }
-                }
-            }
-        }
-    }
-
     fun verifyOtp(email: String, otp: String, role: String) {
-        if (otp.length < 4) {
-            _uiState.value = AuthUiState.Error("Please enter a valid 6-digit code")
-            return
-        }
-
-        _uiState.value = AuthUiState.Loading
-        viewModelScope.launch {
-            if (otp == "123456" || otp == "000000") {
-                _uiState.value = AuthUiState.Success("2FA Verified Successfully", role = role)
-                notificationHelper.showNotification("Security Verified", "Identity confirmed via 2FA.")
-            } else {
-                _uiState.value = AuthUiState.Error("Invalid verification code. Try 123456.")
-            }
-        }
+        _uiState.value = AuthUiState.Error("Verification unavailable. Return to sign in.")
     }
 
     fun resendOtp(email: String) {
-        _uiState.value = AuthUiState.Idle
-        notificationHelper.showNotification("Security", "A new code has been sent to your email.")
+        _uiState.value = AuthUiState.Error("Verification unavailable.")
     }
 
     fun registerUser(fullName: String, email: String, phone: String, pass: String, confirmPass: String, termsAccepted: Boolean) {
@@ -219,27 +179,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun logout() {
-        val jwtToken = tokenManager.getAuthToken()
-        val isHospital = tokenManager.isHospital()
-        
-        if (!jwtToken.isNullOrEmpty() && !isHospital) {
-            viewModelScope.launch {
-                try {
-                    // Clear FCM token on backend before logging out (Users only)
-                    RetrofitClient.apiService.updateFcmToken(
-                        authHeader = "Bearer $jwtToken",
-                        request = FcmTokenRequest(fcmToken = "")
-                    )
-                } catch (e: Exception) {
-                    // Silent fail to ensure logout still happens locally
-                }
-                tokenManager.clear()
-                notificationHelper.showNotification("Account", "Logged out securely.")
-            }
-        } else {
-            // Hospitals or no token: clear locally without FCM sync
-            tokenManager.clear()
-            notificationHelper.showNotification("Account", "Logged out.")
-        }
+        tokenManager.clear()
+        _uiState.value = AuthUiState.Idle
     }
 }

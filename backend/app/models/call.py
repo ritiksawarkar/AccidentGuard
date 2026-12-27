@@ -14,6 +14,12 @@ class EmergencyCallSession(Base):
     winning_contact_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     
     invitation_started_at = Column(DateTime, nullable=True)
+    accepted_at = Column(DateTime, nullable=True)
+    last_media_at = Column(DateTime, nullable=True)
+    probe_after = Column(DateTime, nullable=True)
+    victim_login = Column(String(64), nullable=True)
+    winner_login = Column(String(64), nullable=True)
+    revision = Column(Integer, nullable=False, default=1)
     connected_at = Column(DateTime, nullable=True)
     ended_at = Column(DateTime, nullable=True)
     
@@ -56,3 +62,45 @@ class CallParticipant(Base):
     @property
     def full_name(self):
         return self.user.full_name if self.user else ""
+
+# New tables have no external side effects. Rows are written with their owning transition.
+class CallDevice(Base):
+    __tablename__ = "call_devices"
+    installation = Column(String(64), primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    login = Column(String(64), nullable=False, index=True)
+    token_digest = Column(String(64), nullable=False, unique=True)
+    token = Column(String(2048), nullable=False)
+    expires = Column(DateTime, nullable=False)
+
+
+class RevokedLogin(Base):
+    __tablename__ = "call_revocations"
+    login = Column(String(64), primary_key=True)
+    expires = Column(DateTime, nullable=False, index=True)
+
+
+class Pairing(Base):
+    __tablename__ = "contact_pairings"
+    user_id = Column(Integer, primary_key=True)
+    digest = Column(String(64), nullable=False, unique=True)
+    expires = Column(DateTime, nullable=False)
+
+
+class CallWork(Base):
+    __tablename__ = "call_work"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    dedup = Column(String(160), nullable=False, unique=True)
+    session_id = Column(Integer, nullable=False, index=True)
+    event = Column(String(48), nullable=False)
+    user_id = Column(Integer, nullable=True)
+    installation = Column(String(64), nullable=True)
+    login = Column(String(64), nullable=True)
+    notification_id = Column(Integer, nullable=True)
+    revision = Column(Integer, nullable=False)
+    due = Column(DateTime, nullable=False, index=True)
+    expires = Column(DateTime, nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    state = Column(String(20), nullable=False, default="queued")
+    lease = Column(String(32), nullable=True)
+    completed_at = Column(DateTime, nullable=True)

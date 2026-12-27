@@ -927,7 +927,7 @@ fun EmergencyContactCard(
                     }
                 }
                 Text(
-                    text = contact.relationshipType,
+                    text = contact.relationshipType + " · " + (if (contact.pairedAt == null) "Unpaired" else contact.status),
                     color = colors.textSecondary,
                     fontSize = 12.sp
                 )

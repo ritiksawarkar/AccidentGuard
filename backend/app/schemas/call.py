@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from datetime import datetime
 from typing import Optional, List
 
@@ -14,7 +14,6 @@ class CallParticipantResponse(BaseModel):
 
     class Config:
         from_attributes = True
-        orm_mode = True
 
 class EmergencyCallSessionResponse(BaseModel):
     id: int
@@ -24,6 +23,11 @@ class EmergencyCallSessionResponse(BaseModel):
     status: str
     winning_contact_user_id: Optional[int] = None
     invitation_started_at: Optional[datetime] = None
+    revision: int = 1
+    expires_at_ms: Optional[int] = None
+    server_time_ms: Optional[int] = None
+    outcome: Optional[str] = None
+    accepted_at: Optional[datetime] = None
     connected_at: Optional[datetime] = None
     ended_at: Optional[datetime] = None
     created_at: datetime
@@ -31,7 +35,6 @@ class EmergencyCallSessionResponse(BaseModel):
 
     class Config:
         from_attributes = True
-        orm_mode = True
 
 class CallTokenResponse(BaseModel):
     token: str
@@ -41,8 +44,6 @@ class CallTokenResponse(BaseModel):
 
 class CallAcceptResponse(BaseModel):
     session: EmergencyCallSessionResponse
-    token: str
-    livekit_url: str
 
 class CallActionRequest(BaseModel):
-    reason: Optional[str] = None
+    reason: Optional[str] = Field(None, max_length=200)

@@ -41,7 +41,7 @@ fun SecuritySettingsScreen(
     val context = LocalContext.current
     val biometricHelper = remember { BiometricHelper(context) }
 
-    var is2FAEnabled by remember { mutableStateOf(tokenManager.is2FAEnabled()) }
+    val is2FAEnabled = false
     var isBiometricEnabled by remember { mutableStateOf(tokenManager.isBiometricEnabled()) }
 
     val lastLogin = remember {
@@ -100,13 +100,11 @@ fun SecuritySettingsScreen(
                 SecurityToggleRow(
                     icon = Icons.Rounded.PhonelinkLock,
                     title = "Two-Factor Authentication",
-                    subtitle = "Verify your identity with an OTP code",
+                    subtitle = "Unavailable until server verification is configured",
                     iconTint = UserElectricBlue,
                     checked = is2FAEnabled
                 ) { enabled ->
-                    is2FAEnabled = enabled
-                    tokenManager.set2FAEnabled(enabled)
-                    Toast.makeText(context, "2FA ${if (enabled) "Enabled" else "Disabled"}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Two-factor verification is unavailable", Toast.LENGTH_SHORT).show()
                 }
 
                 HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 66.dp))

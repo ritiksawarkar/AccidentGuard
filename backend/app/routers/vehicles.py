@@ -70,6 +70,10 @@ def delete_vehicle(vehicle_id: int, current_user: User = Depends(get_current_use
     if not vehicle:
         return error_response("NOT_FOUND", "Vehicle not found", status_code=404)
     
+    # Hard deletion cascades through incident and room history, bypassing cleanup.
+    from app.models import Accident
+    if db.query(Accident.id).filter_by(vehicle_id=vehicle.id).first():
+        return error_response("HAS_HISTORY", "Keep vehicles linked to accident history", 409)
     db.delete(vehicle)
     db.commit()
     return success_response(message="Vehicle deleted successfully")

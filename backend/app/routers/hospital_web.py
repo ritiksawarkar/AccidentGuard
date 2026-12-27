@@ -538,19 +538,19 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                 <input type="hidden" id="modalAlertId">
                 <div class="form-group">
                     <label>Ambulance Vehicle Number</label>
-                    <input type="text" id="ambNumber" class="form-control" placeholder="e.g. MH-31-AMB-01" required value="MH-31-AMB-01">
+                    <input type="text" id="ambNumber" class="form-control" placeholder="Ambulance registration number" required>
                 </div>
                 <div class="form-group">
                     <label>Driver / Paramedic Name</label>
-                    <input type="text" id="driverName" class="form-control" placeholder="e.g. Rajesh Sharma" required value="Rajesh Sharma">
+                    <input type="text" id="driverName" class="form-control" placeholder="Driver / paramedic name" required>
                 </div>
                 <div class="form-group">
                     <label>Driver Contact Number</label>
-                    <input type="text" id="driverPhone" class="form-control" placeholder="e.g. +91 9876543210" required value="+91 9876543210">
+                    <input type="text" id="driverPhone" class="form-control" placeholder="Driver contact number" required>
                 </div>
                 <div class="form-group">
                     <label>Estimated Time of Arrival (ETA in mins)</label>
-                    <input type="number" id="etaMins" class="form-control" min="1" max="60" value="8" required>
+                    <input type="number" id="etaMins" class="form-control" min="1" max="60" placeholder="Optional verified ETA">
                 </div>
                 <div class="form-group">
                     <label>Special Instructions / Medical Equipment</label>
@@ -592,21 +592,36 @@ HOSPITAL_HTML = """<!DOCTYPE html>
             }
         }
 
+        function textValue(value) {
+            const span = document.createElement('span');
+            span.textContent = value == null || value === '' ? 'Unavailable' : String(value);
+            return span.innerHTML;
+        }
+
+        async function result(res) {
+            const json = await res.json();
+            if (!res.ok || json.success !== true || json.data == null) {
+                const detail = Array.isArray(json.detail) ? json.detail.map(e => e.msg).join(', ') : json.detail;
+                throw new Error(json.error?.message || detail || json.message || ('HTTP ' + res.status));
+            }
+            return json;
+        }
+
         async function init() {
             if (token) {
                 try {
                     const res = await fetch(`${API_BASE}/me`, {
                         headers: { 'Authorization': `Bearer ${token}` }
                     });
-                    const json = await res.json();
-                    if (json.status === 'success') {
+                    const json = await result(res);
+                    if (json.success === true) {
                         currentHospital = json.data;
                         renderDashboard();
                         startLivePolling();
                         return;
                     }
                 } catch (e) {
-                    console.error('Auth check error:', e);
+                    alert(e.message);
                 }
             }
             renderAuthPage('login');
@@ -634,17 +649,14 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                         <form id="loginForm" onsubmit="handleLogin(event)">
                             <div class="form-group">
                                 <label>Hospital Email</label>
-                                <input type="email" id="loginEmail" class="form-control" value="apex.hospital@accidentguard.com" required>
+                                <input type="email" id="loginEmail" class="form-control" autocomplete="username" required>
                             </div>
                             <div class="form-group">
                                 <label>Password</label>
-                                <input type="password" id="loginPassword" class="form-control" value="Hospital@123" required>
+                                <input type="password" id="loginPassword" class="form-control" autocomplete="current-password" required>
                             </div>
                             <button type="submit" class="btn btn-primary" style="width: 100%; padding: 12px; margin-top: 12px;">Login to Dashboard</button>
                             
-                            <button type="button" class="btn btn-outline" style="width: 100%; padding: 10px; margin-top: 10px;" onclick="autoFillDemoHospital()">
-                                ⚡ Auto-Fill Demo Hospital Credentials
-                            </button>
                         </form>
                     ` : `
                         <form id="regForm" onsubmit="handleRegister(event)">
@@ -669,8 +681,24 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                                 <input type="text" id="regAddress" class="form-control" placeholder="Central Avenue, Wardha Road, Nagpur" required>
                             </div>
                             <div class="form-group">
-                                <label>Total Ambulances Available</label>
-                                <input type="number" id="regAmbulances" class="form-control" min="1" max="100" value="5" required>
+                                <label>City</label>
+                                <input type="text" id="regCity" class="form-control" required>
+                            </div>
+                            <div class="form-group">
+                                <label>Hospital Latitude</label>
+                                <input type="number" id="regLatitude" class="form-control" min="-90" max="90" step="any" required>
+                            </div>
+                            <div class="form-group">
+                                <label>Hospital Longitude</label>
+                                <input type="number" id="regLongitude" class="form-control" min="-180" max="180" step="any" required>
+                            </div>
+                            <div class="form-group">
+                                <label>Total Ambulances</label>
+                                <input type="number" id="regAmbulances" class="form-control" min="0" max="100" required>
+                            </div>
+                            <div class="form-group">
+                                <label>Available Ambulances (optional)</label>
+                                <input type="number" id="regAvailable" class="form-control" min="0" max="100">
                             </div>
                             <button type="submit" class="btn btn-primary" style="width: 100%; padding: 12px; margin-top: 12px;">Register Hospital</button>
                         </form>
@@ -690,8 +718,8 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ email, password })
                 });
-                const json = await res.json();
-                if (json.status === 'success') {
+                const json = await result(res);
+                if (json.success === true) {
                     token = json.data.access_token;
                     currentHospital = json.data.hospital;
                     localStorage.setItem('hospital_token', token);
@@ -701,7 +729,7 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                     alert(json.message || 'Login failed');
                 }
             } catch (err) {
-                alert('Connection error: ' + err.message);
+                alert('Request failed: ' + err.message);
             }
         }
 
@@ -713,7 +741,12 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                 phone_number: document.getElementById('regPhone').value.trim(),
                 password: document.getElementById('regPassword').value,
                 address: document.getElementById('regAddress').value.trim(),
-                total_ambulances: parseInt(document.getElementById('regAmbulances').value) || 5
+                city: document.getElementById('regCity').value.trim(),
+                latitude: parseFloat(document.getElementById('regLatitude').value),
+                longitude: parseFloat(document.getElementById('regLongitude').value),
+                total_ambulances: Number(document.getElementById('regAmbulances').value),
+                available_ambulances: document.getElementById('regAvailable').value === '' ? null :
+                    Number(document.getElementById('regAvailable').value)
             };
 
             try {
@@ -722,8 +755,8 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(data)
                 });
-                const json = await res.json();
-                if (json.status === 'success') {
+                const json = await result(res);
+                if (json.success === true) {
                     token = json.data.access_token;
                     currentHospital = json.data.hospital;
                     localStorage.setItem('hospital_token', token);
@@ -734,16 +767,13 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                     alert(json.message || 'Registration failed');
                 }
             } catch (err) {
-                alert('Connection error: ' + err.message);
+                alert('Request failed: ' + err.message);
             }
         }
 
-        function autoFillDemoHospital() {
-            document.getElementById('loginEmail').value = 'apex.hospital@accidentguard.com';
-            document.getElementById('loginPassword').value = 'Hospital@123';
-        }
-
         function logout() {
+            knownPendingAlertIds.clear();
+            closeModal();
             token = null;
             currentHospital = null;
             localStorage.removeItem('hospital_token');
@@ -754,7 +784,7 @@ HOSPITAL_HTML = """<!DOCTYPE html>
             document.getElementById('navAuthSection').innerHTML = `
                 <div class="hospital-badge">
                     <span>🏥</span>
-                    <span>${currentHospital.name}</span>
+                    <span>${textValue(currentHospital.name)}</span>
                 </div>
                 <button class="btn btn-outline" onclick="logout()">Logout</button>
             `;
@@ -766,28 +796,28 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                     <div class="stat-card">
                         <div class="stat-info">
                             <h4>PENDING EMERGENCIES</h4>
-                            <div class="stat-num" id="statPending">0</div>
+                            <div class="stat-num" id="statPending">Unavailable</div>
                         </div>
                         <div class="stat-icon bg-red">🚨</div>
                     </div>
                     <div class="stat-card">
                         <div class="stat-info">
                             <h4>AMBULANCES DISPATCHED</h4>
-                            <div class="stat-num" id="statDispatched">0</div>
+                            <div class="stat-num" id="statDispatched">Unavailable</div>
                         </div>
                         <div class="stat-icon bg-amber">🚑</div>
                     </div>
                     <div class="stat-card">
                         <div class="stat-info">
                             <h4>PATIENTS ADMITTED</h4>
-                            <div class="stat-num" id="statAdmitted">0</div>
+                            <div class="stat-num" id="statAdmitted">Unavailable</div>
                         </div>
                         <div class="stat-icon bg-green">🏥</div>
                     </div>
                     <div class="stat-card">
                         <div class="stat-info">
                             <h4>AVAILABLE FLEET</h4>
-                            <div class="stat-num" id="statAmbulances">${currentHospital.available_ambulances}/${currentHospital.total_ambulances}</div>
+                            <div class="stat-num" id="statAmbulances">${textValue(currentHospital.available_ambulances)}/${textValue(currentHospital.total_ambulances)}</div>
                         </div>
                         <div class="stat-icon bg-blue">🚐</div>
                     </div>
@@ -800,7 +830,6 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                         <span>Live Emergency Incident Feed</span>
                     </div>
                     <div style="display: flex; gap: 10px;">
-                        <button class="btn btn-outline" onclick="triggerTestEmergency()">🚨 Simulate Live Crash</button>
                         <button class="btn btn-primary" onclick="loadAlerts()">🔄 Refresh Feed</button>
                     </div>
                 </div>
@@ -819,18 +848,20 @@ HOSPITAL_HTML = """<!DOCTYPE html>
         }
 
         async function loadStats() {
+            const session = token;
             if (!token) return;
             try {
                 const res = await fetch(`${API_BASE}/stats`, {
                     headers: { 'Authorization': `Bearer ${token}` }
                 });
-                const json = await res.json();
-                if (json.status === 'success') {
+                const json = await result(res);
+                if (token !== session) return;
+                if (json.success === true) {
                     const d = json.data;
                     document.getElementById('statPending').innerText = d.pending_emergencies;
                     document.getElementById('statDispatched').innerText = d.active_dispatches;
                     document.getElementById('statAdmitted').innerText = d.admitted_patients;
-                    document.getElementById('statAmbulances').innerText = `${d.available_ambulances}/${d.total_ambulances}`;
+                    document.getElementById('statAmbulances').innerText = `${d.available_ambulances ?? 'Unavailable'}/${d.total_ambulances ?? 'Unavailable'}`;
 
                     const pendingCard = document.querySelector('.stat-card');
                     if (d.pending_emergencies > 0) {
@@ -840,18 +871,23 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                     }
                 }
             } catch (e) {
-                console.error(e);
+                if (session !== token) return;
+                for (const id of ['statPending','statDispatched','statAdmitted','statAmbulances']) {
+                    document.getElementById(id).textContent = e.message;
+                }
             }
         }
 
         async function loadAlerts() {
+            const session = token;
             if (!token) return;
             try {
                 const res = await fetch(`${API_BASE}/alerts`, {
                     headers: { 'Authorization': `Bearer ${token}` }
                 });
-                const json = await res.json();
-                if (json.status === 'success') {
+                const json = await result(res);
+                if (token !== session) return;
+                if (json.success === true) {
                     const list = json.data;
                     renderAlertsList(list);
 
@@ -869,7 +905,7 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                     }
                 }
             } catch (e) {
-                console.error(e);
+                if (session === token) document.getElementById('alertsList').textContent = e.message;
             }
         }
 
@@ -882,21 +918,26 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                     <div class="empty-state">
                         <div class="empty-icon">🛡️</div>
                         <h3>No Active Accidents Reported</h3>
-                        <p style="color: var(--text-secondary); margin-top: 6px; font-size: 14px;">All vehicles monitored by AccidentGuard are currently safe.</p>
+                        <p style="color: var(--text-secondary); margin-top: 6px; font-size: 14px;">No alerts were returned for this hospital.</p>
                     </div>
                 `;
                 return;
             }
 
             container.innerHTML = alerts.map(a => {
+                if (!Number.isSafeInteger(a.id)) return '';
+                const phone = /^[+0-9 ()-]+$/.test(a.victim.user_phone || '') ? a.victim.user_phone : null;
+                const map = Number.isFinite(a.latitude) && Number.isFinite(a.longitude)
+                    ? 'https://www.google.com/maps/search/?api=1&query=' + a.latitude + ',' + a.longitude : null;
                 let statusClass = 'status-pending';
                 let pillClass = 'pill-pending';
                 let statusText = '🚨 PENDING DISPATCH';
 
+                if (a.status !== 'PENDING') statusText = textValue(a.status);
                 if (a.status === 'DISPATCHED') {
                     statusClass = 'status-dispatched';
                     pillClass = 'pill-dispatched';
-                    statusText = `🚑 EN ROUTE (ETA: ${a.eta_minutes || 10}m)`;
+                    statusText = `🚑 DISPATCHED (ETA: ${a.eta_minutes == null ? 'Unavailable' : `${textValue(a.eta_minutes)}m`})`;
                 } else if (a.status === 'ADMITTED') {
                     statusClass = 'status-admitted';
                     pillClass = 'pill-admitted';
@@ -909,8 +950,8 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                             <div class="victim-profile">
                                 <div class="victim-avatar">👤</div>
                                 <div>
-                                    <div class="victim-name">${a.victim.user_name}</div>
-                                    <a href="tel:${a.victim.user_phone}" class="victim-phone">📞 ${a.victim.user_phone}</a>
+                                    <div class="victim-name">${textValue(a.victim.user_name)}</div>
+                                    <a ${phone ? 'href="tel:' + phone + '"' : ''} class="victim-phone">📞 ${textValue(a.victim.user_phone)}</a>
                                 </div>
                             </div>
                             <div>
@@ -921,33 +962,31 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                         <div class="alert-details">
                             <div class="detail-item">
                                 <div class="label">🚗 Vehicle Info</div>
-                                <div class="val">${a.victim.vehicle_name} (${a.victim.vehicle_number})</div>
+                                <div class="val">${textValue(a.victim.vehicle_name)} (${textValue(a.victim.vehicle_number)})</div>
                             </div>
                             <div class="detail-item">
                                 <div class="label">💥 Impact & Damage</div>
-                                <div class="val severity-tag">${a.impact_g}g · ${a.damage_severity}</div>
+                                <div class="val severity-tag">${a.impact_g == null ? 'Impact unavailable' : `${textValue(a.impact_g)}g`} · ${textValue(a.damage_severity)}</div>
                             </div>
                             <div class="detail-item">
                                 <div class="label">📍 Crash Location</div>
-                                <div class="val">${a.latitude.toFixed(4)}, ${a.longitude.toFixed(4)}</div>
+                                <div class="val">${a.latitude == null || a.longitude == null ? 'Unavailable' : `${a.latitude.toFixed(4)}, ${a.longitude.toFixed(4)}`}</div>
                             </div>
                             <div class="detail-item">
-                                <div class="label">🕒 Crash Time</div>
-                                <div class="val">${a.date_str} at ${a.time_str}</div>
+                                <div class="label">🕒 Reported time</div>
+                                <div class="val">${textValue(a.date_str)} at ${textValue(a.time_str)}</div>
                             </div>
                         </div>
 
                         ${a.status === 'DISPATCHED' ? `
                             <div style="background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.2); padding: 12px; border-radius: 10px; margin-bottom: 16px; font-size: 13px;">
-                                🚑 <strong>Dispatched:</strong> ${a.ambulance_number} · Driver: ${a.driver_name} (${a.driver_phone}) · ETA: ${a.eta_minutes} mins
-                                ${a.notes ? `<div style="color: var(--text-secondary); margin-top: 4px;">📝 ${a.notes}</div>` : ''}
+                                🚑 <strong>Dispatched:</strong> ${textValue(a.ambulance_number)} · Driver: ${textValue(a.driver_name)} (${textValue(a.driver_phone)}) · ETA: ${a.eta_minutes == null ? 'Unavailable' : textValue(a.eta_minutes) + ' mins'}
+                                ${a.notes ? `<div style="color: var(--text-secondary); margin-top: 4px;">📝 ${textValue(a.notes)}</div>` : ''}
                             </div>
                         ` : ''}
 
                         <div class="alert-actions">
-                            <a href="${a.maps_url}" target="_blank" class="btn btn-outline">
-                                🗺️ Open Live Map Navigation
-                            </a>
+                            ${map ? `<a href="${map}" target="_blank" rel="noopener" class="btn btn-outline">🗺️ Open Crash Location</a>` : ''}
 
                             ${a.status === 'PENDING' ? `
                                 <button class="btn btn-danger" onclick="openDispatchModal(${a.id})">
@@ -957,7 +996,7 @@ HOSPITAL_HTML = """<!DOCTYPE html>
 
                             ${a.status === 'DISPATCHED' ? `
                                 <button class="btn btn-success" onclick="markAdmitted(${a.id})">
-                                    ✅ Patient Admitted / Recovered
+                                    ✅ Mark patient admitted
                                 </button>
                             ` : ''}
                         </div>
@@ -967,6 +1006,7 @@ HOSPITAL_HTML = """<!DOCTYPE html>
         }
 
         function openDispatchModal(alertId) {
+            document.getElementById('modalAlertId').form.reset();
             document.getElementById('modalAlertId').value = alertId;
             document.getElementById('dispatchModal').classList.add('active');
         }
@@ -982,7 +1022,7 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                 ambulance_number: document.getElementById('ambNumber').value.trim(),
                 driver_name: document.getElementById('driverName').value.trim(),
                 driver_phone: document.getElementById('driverPhone').value.trim(),
-                eta_minutes: parseInt(document.getElementById('etaMins').value) || 10,
+                eta_minutes: document.getElementById('etaMins').valueAsNumber || null,
                 notes: document.getElementById('dispatchNotes').value.trim()
             };
 
@@ -995,16 +1035,16 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                     },
                     body: JSON.stringify(data)
                 });
-                const json = await res.json();
-                if (json.status === 'success') {
+                const json = await result(res);
+                if (json.data.id === Number(alertId) && json.data.status === 'DISPATCHED') {
                     closeModal();
                     loadStats();
                     loadAlerts();
                 } else {
-                    alert(json.message || 'Dispatch failed');
+                    alert('Dispatch confirmation did not match this emergency');
                 }
             } catch (err) {
-                alert('Connection error: ' + err.message);
+                alert('Request failed: ' + err.message);
             }
         }
 
@@ -1017,37 +1057,17 @@ HOSPITAL_HTML = """<!DOCTYPE html>
                         'Content-Type': 'application/json',
                         'Authorization': `Bearer ${token}`
                     },
-                    body: JSON.stringify({ notes: 'Patient admitted into emergency trauma ward' })
+                    body: JSON.stringify({})
                 });
-                const json = await res.json();
-                if (json.status === 'success') {
+                const json = await result(res);
+                if (json.data.id === Number(alertId) && json.data.status === 'ADMITTED') {
                     loadStats();
                     loadAlerts();
+                } else {
+                    alert('Admission confirmation did not match this emergency');
                 }
             } catch (err) {
                 alert('Error: ' + err.message);
-            }
-        }
-
-        async function triggerTestEmergency() {
-            try {
-                const res = await fetch('/api/accidents/report', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        vehicle_id: 1,
-                        latitude: 21.1458 + (Math.random() - 0.5) * 0.02,
-                        longitude: 79.0882 + (Math.random() - 0.5) * 0.02,
-                        impact_g: (4.5 + Math.random() * 4.0).toFixed(1)
-                    })
-                });
-                const json = await res.json();
-                if (json.status === 'success') {
-                    loadStats();
-                    loadAlerts();
-                }
-            } catch (err) {
-                alert('Simulation error: ' + err.message);
             }
         }
 

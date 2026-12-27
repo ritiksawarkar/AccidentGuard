@@ -65,7 +65,7 @@ fun DispatchAmbulanceScreen(
         mutableStateOf(availableAmbulances.firstOrNull()?.id)
     }
 
-    val emergencyId = emergency?.id ?: "ACC-2025-0342"
+    val emergencyId = emergency?.id ?: "Unavailable"
 
     Scaffold(
         containerColor = BackgroundColor,

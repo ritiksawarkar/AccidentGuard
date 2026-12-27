@@ -42,22 +42,15 @@ fun CrashAlertScreen(
     val locationViewModel: LocationViewModel = viewModel()
     val locationState by locationViewModel.uiState.collectAsState()
 
-    LaunchedEffect(state.activeCallSessionId, state.livekitToken, state.livekitUrl) {
-        val sessionId = state.activeCallSessionId
-        val token = state.livekitToken
-        val url = state.livekitUrl
-
-        if (sessionId != null && token != null && url != null) {
-            navController.navigate(Screen.ActiveCall.createRoute(sessionId, token, url, "Emergency (Victim)")) {
-                popUpTo(Screen.CrashAlert.route) { inclusive = false }
-            }
-        } else if (sessionId != null) {
-            navController.navigate(Screen.ActiveCallTransition.createRoute(sessionId))
+    LaunchedEffect(state.activeCallSessionId) {
+        state.activeCallSessionId?.let { id ->
+            viewModel.consumeCall()
+            navController.navigate(Screen.ActiveCall.createRoute(id)) { launchSingleTop = true }
         }
     }
 
-    val isEmergencyActive = (state.isCrashDetected || state.isSent) && !state.isCancelled
-    val busy = state.isSending || state.isCancelling
+    val isEmergencyActive = state.preparing && !state.isCancelled
+    val busy = state.isSending || state.isCancelling || state.countdown > 0
     androidx.activity.compose.BackHandler(enabled = busy) { }
 
     Box(
@@ -168,7 +161,7 @@ fun CrashAlertScreen(
                                 )
                             } else {
                                 Text(
-                                    text = if (state.isSending) "SOS" else "RETRY",
+                                    text = if (state.countdown > 0) state.countdown.toString() else if (state.isSending) "SOS" else "RETRY",
                                     color = Color.White,
                                     fontSize = 30.sp,
                                     fontWeight = FontWeight.ExtraBold
@@ -188,6 +181,7 @@ fun CrashAlertScreen(
 
                 Text(
                     text = when {
+                        state.countdown > 0 -> "Sending in ${state.countdown} seconds"
                         state.isCancelling -> "Cancelling SOS"
                         state.isSent -> "SOS Recorded"
                         state.isSending -> "Sending SOS"
@@ -301,7 +295,7 @@ fun CrashAlertScreen(
                 } else {
                     Button(
                         onClick = { viewModel.sendImmediateEmergencyAlert() },
-                        enabled = !state.isSending,
+                        enabled = !busy,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(54.dp),
@@ -323,7 +317,7 @@ fun CrashAlertScreen(
                             Icon(Icons.Rounded.Send, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (state.errorMessage != null) "Retry Emergency SOS" else "Send Emergency Alert Now",
+                                text = if (state.expired) "Check submission" else if (state.countdown > 0) "Preparing SOS" else "Retry SOS",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
@@ -337,7 +331,7 @@ fun CrashAlertScreen(
                     onClick = {
                         viewModel.cancelEmergencyAlert()
                     },
-                    enabled = !busy && state.isSent,
+                    enabled = !state.isSending && !state.isCancelling,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),
@@ -345,11 +339,16 @@ fun CrashAlertScreen(
                     border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.78f))
                 ) {
                     Text(
-                        text = "I'm Safe — Cancel Alert",
+                        text = if (state.isSent) "I'm Safe — Cancel Alert" else if (state.countdown > 0) "Stop countdown" else "Check submission",
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
+                }
+                if (!state.isSent && !busy) {
+                    TextButton(onClick = viewModel::dismissRetry) {
+                        Text("Discard local retry only · server alerts remain", color = Color.White)
+                    }
                 }
             } else {
                 Spacer(modifier = Modifier.height(48.dp))
@@ -404,7 +403,7 @@ fun CrashAlertScreen(
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = UserDangerRed)
                 ) {
-                    Text("Send Emergency SOS", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Confirm SOS · send in 5 seconds", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         }

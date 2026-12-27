@@ -106,8 +106,8 @@ fun HospitalNavGraph(
                 },
                 onOpenDispatchTracking = {
                     val active = viewModel.getLatestActiveDispatch()
-                    val targetId = active?.emergencyId ?: "ACC-2025-0338"
-                    navController.navigate("${HospitalRoutes.DISPATCH_TRACKING}/$targetId")
+                    val targetId = active?.emergencyId
+                    if (targetId != null) navController.navigate("${HospitalRoutes.DISPATCH_TRACKING}/$targetId")
                 },
                 onOpenAdmissions = { navController.navigate(HospitalRoutes.ADMISSIONS) },
                 onOpenProfile = { navigateBottomTab(HospitalRoutes.PROFILE) }
@@ -127,12 +127,12 @@ fun HospitalNavGraph(
                             navController.navigate(HospitalRoutes.ADMISSIONS)
                         }
                         NotificationType.AMBULANCE_DISPATCHED -> {
-                            val id = notif.targetEmergencyId ?: "ACC-2025-0338"
-                            navController.navigate("${HospitalRoutes.DISPATCH_TRACKING}/$id")
+                            val id = notif.targetEmergencyId
+                            if (id != null) navController.navigate("${HospitalRoutes.DISPATCH_TRACKING}/$id")
                         }
                         else -> {
-                            val id = notif.targetEmergencyId ?: "ACC-2025-0342"
-                            navController.navigate("${HospitalRoutes.EMERGENCY_DETAIL}/$id")
+                            val id = notif.targetEmergencyId
+                            if (id != null) navController.navigate("${HospitalRoutes.EMERGENCY_DETAIL}/$id")
                         }
                     }
                 }
@@ -253,7 +253,6 @@ fun HospitalNavGraph(
         ) { entry ->
             val emergencyId = entry.arguments?.getString("emergencyId") ?: ""
             val dispatchRecord = uiState.dispatches[emergencyId]
-                ?: uiState.dispatches.values.firstOrNull()
             DispatchTrackingScreen(
                 dispatchRecord = dispatchRecord,
                 onBack = { navController.popBackStack() },

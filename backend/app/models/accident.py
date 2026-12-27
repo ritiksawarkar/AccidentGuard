@@ -9,6 +9,7 @@ class Accident(Base):
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="CASCADE"), nullable=False, index=True)
     request_id = Column(String(36), nullable=True, unique=True)
+    request_digest = Column(String(64), nullable=True)
     location_source = Column(String(12), nullable=True)
     date_str = Column(String(30), nullable=False)
     time_str = Column(String(30), nullable=False)

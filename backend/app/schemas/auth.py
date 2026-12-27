@@ -23,6 +23,7 @@ class UserResponse(BaseModel):
 
 class FCMTokenUpdate(BaseModel):
     fcm_token: str
+    installation_id: Optional[str] = None
 
 class TokenResponse(BaseModel):
     access_token: str
