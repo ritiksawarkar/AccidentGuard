@@ -115,6 +115,29 @@ fun SettingsScreen(
                 ) { navController.navigate(Screen.MyVehicles.route) }
             }
 
+            // AMBULANCE DRIVER SERVICES
+
+            SettingsSectionHeader("AMBULANCE SERVICES")
+
+            SettingsCard {
+
+                SettingsRow(
+
+                    icon = Icons.Rounded.LocalShipping,
+
+                    title = "Ambulance Duty",
+
+                    subtitle = "Hospital invitations and driver workspace",
+
+                    iconTint = UserElectricBlue
+
+                ) {
+                    navController.navigate(
+                        Screen.AmbulanceDuty.route
+                    )
+                }
+            }
+
             // APP PREFERENCES
             SettingsSectionHeader("APP PREFERENCES")
             SettingsCard {

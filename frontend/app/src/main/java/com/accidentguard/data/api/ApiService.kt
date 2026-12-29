@@ -5,6 +5,242 @@ import retrofit2.Response
 import retrofit2.http.*
 
 interface ApiService {
+
+    @POST("api/hospitals/dispatches/{id}/replace-before-pickup")
+    suspend fun replaceBeforePickup(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long,
+        @Body request: Map<String, @JvmSuppressWildcards Any>
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/hospitals/dispatches/{id}/assign-transfer")
+    suspend fun assignPatientTransfer(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long,
+        @Body request: Map<String, @JvmSuppressWildcards Any>
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @GET("api/hospitals/dispatches/{id}/transfer")
+    suspend fun getHospitalTransfer(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/hospitals/transfers/{id}/cancel")
+    suspend fun cancelTransfer(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long,
+        @Body request: Map<String, @JvmSuppressWildcards Any>
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/hospitals/transfers/{id}/confirm")
+    suspend fun confirmTransfer(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long,
+        @Body request: Map<String, @JvmSuppressWildcards Any>
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @GET("api/users/driver/transfers/active")
+    suspend fun getDriverTransfer(
+        @Header("Authorization") authorization: String,
+        @Query("navigation") navigation: Boolean = true
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/users/driver/transfers/{id}/actions")
+    suspend fun transferAction(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long,
+        @Body request: Map<String, @JvmSuppressWildcards Any>
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+
+    @POST("api/users/driver/gps/recover")
+    suspend fun recoverAmbulanceGps(
+        @Header("Authorization") authorization: String,
+        @Body request: com.google.gson.JsonObject
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+
+    @GET("api/hospitals/dispatches/{id}/tracking")
+    suspend fun getHospitalRescueTracking(
+        @Header("Authorization") authorization: String,
+        @Path("id") dispatchId: Long
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/hospitals/dispatches/{id}/confirm-handover")
+    suspend fun confirmPatientHandover(
+        @Header("Authorization") authorization: String,
+        @Path("id") dispatchId: Long,
+        @Body request: Map<String, Long>
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+
+
+    @GET("api/users/accidents/{id}/rescue")
+    suspend fun getAccidentRescueTracking(
+        @Header("Authorization") authorization: String,
+        @Path("id") accidentId: Long
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @GET("api/users/rescues/{id}/tracking")
+    suspend fun getUserRescueTracking(
+        @Header("Authorization") authorization: String,
+        @Path("id") dispatchId: Long
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+
+
+    @GET("api/users/driver/dispatches/{id}/navigation")
+    suspend fun getDriverRescueNavigation(
+        @Header("Authorization") authorization: String,
+        @Path("id") dispatchId: Long
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/users/driver/dispatches/{id}/actions")
+    suspend fun performDriverRescueAction(
+        @Header("Authorization") authorization: String,
+        @Path("id") dispatchId: Long,
+        @Body request: Map<String, @JvmSuppressWildcards Any>
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/users/driver/dispatches/{id}/report-problem")
+    suspend fun reportAmbulanceProblem(
+        @Header("Authorization") authorization: String,
+        @Path("id") dispatchId: Long,
+        @Body request: Map<String, @JvmSuppressWildcards Any>
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+
+
+    @POST("api/hospitals/alerts/{id}/dispatch-registered")
+    suspend fun dispatchRegisteredAmbulance(
+        @Header("Authorization") authorization: String,
+        @Path("id") alertId: Long,
+        @Body request: RegisteredDispatchRequest
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @GET("api/hospitals/dispatches")
+    suspend fun getRegisteredDispatches(
+        @Header("Authorization") authorization: String,
+        @Query("active_only") activeOnly: Boolean = true
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+
+
+    @GET("api/users/driver/gps/latest")
+    suspend fun getLatestAmbulanceGps(
+        @Header("Authorization") authorization: String
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/users/driver/gps/location")
+    suspend fun uploadAmbulanceGps(
+        @Header("Authorization") authorization: String,
+        @Body request: AmbulanceGpsUpload
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+
+
+    @GET("api/users/driver/invitations")
+    suspend fun getDriverInvitations(
+        @Header("Authorization") authorization: String
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/users/driver/invitations/{id}/accept")
+    suspend fun acceptDriverInvitation(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/users/driver/invitations/{id}/reject")
+    suspend fun rejectDriverInvitation(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @GET("api/users/driver/memberships")
+    suspend fun getDriverMemberships(
+        @Header("Authorization") authorization: String
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @GET("api/users/driver/duty")
+    suspend fun getAmbulanceDuty(
+        @Header("Authorization") authorization: String
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/users/driver/duty/start")
+    suspend fun startAmbulanceDuty(
+        @Header("Authorization") authorization: String
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/users/driver/duty/stop")
+    suspend fun stopAmbulanceDuty(
+        @Header("Authorization") authorization: String
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @GET("api/users/driver/dispatches/active")
+    suspend fun getActiveDriverRescue(
+        @Header("Authorization") authorization: String
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+
+
+    @GET("api/hospitals/drivers")
+    suspend fun getHospitalDrivers(
+        @Header("Authorization") authorization: String
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/hospitals/drivers/invite")
+    suspend fun inviteHospitalDriver(
+        @Header("Authorization") authorization: String,
+        @Body request: Map<String, String>
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/hospitals/ambulances/{id}/assign-driver")
+    suspend fun assignRegisteredDriver(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long,
+        @Body request: Map<String, Long>
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @DELETE("api/hospitals/ambulances/{id}/assign-driver")
+    suspend fun unassignRegisteredDriver(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/hospitals/drivers/{id}/revoke")
+    suspend fun revokeHospitalDriver(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+
+
+    @GET("api/hospitals/ambulances")
+    suspend fun getRegisteredAmbulances(
+        @Header("Authorization") authorization: String
+    ): Response<ApiResponse<List<RegisteredAmbulance>>>
+
+    @POST("api/hospitals/ambulances")
+    suspend fun registerAmbulance(
+        @Header("Authorization") authorization: String,
+        @Body request: RegisterAmbulanceRequest
+    ): Response<ApiResponse<RegisteredAmbulance>>
+
+    @PATCH("api/hospitals/ambulances/{id}")
+    suspend fun updateRegisteredAmbulance(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long,
+        @Body request: UpdateRegisteredAmbulanceRequest
+    ): Response<ApiResponse<RegisteredAmbulance>>
+
+    @DELETE("api/hospitals/ambulances/{id}")
+    suspend fun removeRegisteredAmbulance(
+        @Header("Authorization") authorization: String,
+        @Path("id") id: Long
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+
     @GET("api/accidents/{id}/route")
     suspend fun incidentRoute(
         @Header("Authorization") authorization: String,

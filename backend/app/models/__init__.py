@@ -22,3 +22,51 @@ __all__ = [
     "CallParticipant"
 ]
 
+
+from app.models.ambulance import (
+    Ambulance,
+    HospitalDriverMembership,
+    AmbulanceDriverInvitation,
+    AmbulanceDriverAssignment,
+)
+
+__all__ += [
+    "Ambulance",
+    "HospitalDriverMembership",
+    "AmbulanceDriverInvitation",
+    "AmbulanceDriverAssignment",
+]
+
+from app.models.ambulance_dispatch import (
+    AmbulanceDispatch,
+    AmbulanceActiveReservation,
+    AmbulanceStatusHistory,
+)
+
+__all__ += [
+    "AmbulanceDispatch",
+    "AmbulanceActiveReservation",
+    "AmbulanceStatusHistory",
+]
+
+from app.models.ambulance_location import (
+    AmbulanceLatestLocation,
+    AmbulanceLocation,
+)
+
+__all__ += [
+    "AmbulanceLatestLocation",
+    "AmbulanceLocation",
+]
+
+from app.models.ambulance_route import AmbulanceRoute
+
+__all__ += [
+    "AmbulanceRoute",
+]
+
+from app.models.ambulance_route_state import AmbulanceRouteState
+
+__all__ += [
+    "AmbulanceRouteState",
+]

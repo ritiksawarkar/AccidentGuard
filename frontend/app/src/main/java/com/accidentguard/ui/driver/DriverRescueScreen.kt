@@ -1,0 +1,1162 @@
+package com.accidentguard.ui.driver
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavController
+
+import com.accidentguard.data.api.RetrofitClient
+import com.accidentguard.data.local.TokenManager
+import com.accidentguard.data.sync.RescueWebSocket
+import com.accidentguard.data.service.AmbulanceGpsService
+import com.accidentguard.ui.components.LiveRescueMap
+import com.accidentguard.ui.components.UserTopBar
+import com.accidentguard.ui.theme.*
+import com.accidentguard.hospitalmodule.ui.screens.requireFleetData
+
+import com.google.gson.JsonObject
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+import java.util.Locale
+
+
+private data class RescueAction(
+    val code: String,
+    val label: String
+)
+
+
+private fun rescueAction(
+    status: String
+): RescueAction? =
+
+    when (status) {
+
+        "ASSIGNED" -> RescueAction(
+            "ACCEPT_RESCUE",
+            "Accept Rescue"
+        )
+
+        "EN_ROUTE_TO_VICTIM" -> RescueAction(
+            "ARRIVE_AT_VICTIM",
+            "Arrived at Victim"
+        )
+
+        "ARRIVED_AT_VICTIM" -> RescueAction(
+            "PICK_UP_PATIENT",
+            "Confirm Patient Pickup"
+        )
+
+        "PATIENT_PICKED_UP" -> RescueAction(
+            "START_HOSPITAL_TRANSPORT",
+            "Start Hospital Transport"
+        )
+
+        "EN_ROUTE_TO_HOSPITAL" -> RescueAction(
+            "ARRIVE_AT_HOSPITAL",
+            "Arrived at Hospital"
+        )
+
+        "ARRIVED_AT_HOSPITAL" -> RescueAction(
+            "REQUEST_HANDOVER",
+            "Request Handover"
+        )
+
+        else -> null
+    }
+
+
+private fun rescueLabel(
+    status: String
+): String =
+
+    status.replace('_', ' ')
+        .lowercase()
+        .replaceFirstChar {
+            it.uppercase()
+        }
+
+
+@Composable
+fun DriverRescueScreen(
+
+    navController: NavController,
+
+    dispatchId: Long
+) {
+
+    val context = LocalContext.current
+
+    val tokens = remember(context) {
+
+        TokenManager(context)
+    }
+
+    val session = remember {
+
+        tokens.loginInstance()
+    }
+
+    val scope = rememberCoroutineScope()
+
+    val colors = LocalUserColors.current
+
+    val gpsState by AmbulanceGpsService.state
+        .collectAsState()
+
+    var snapshot by remember(dispatchId) {
+
+        mutableStateOf<JsonObject?>(null)
+    }
+
+    var loading by remember {
+
+        mutableStateOf(false)
+    }
+
+    var busy by remember {
+
+        mutableStateOf(false)
+    }
+
+    var error by remember {
+
+        mutableStateOf<String?>(null)
+    }
+
+    var notice by remember {
+
+        mutableStateOf<String?>(null)
+    }
+
+    var socketConnected by remember {
+        mutableStateOf(false)
+    }
+
+    var socketRejected by remember {
+        mutableStateOf(false)
+    }
+
+    var socketGeneration by remember {
+        mutableStateOf(0)
+    }
+
+    var current by remember {
+
+        mutableStateOf(false)
+    }
+
+    var unavailable by remember {
+
+        mutableStateOf(false)
+    }
+
+    var pendingAction by remember {
+
+        mutableStateOf<RescueAction?>(null)
+    }
+
+    var pendingRevision by remember {
+
+        mutableStateOf<Long?>(null)
+    }
+
+    var problemDialog by remember {
+
+        mutableStateOf(false)
+    }
+
+    var problemType by remember {
+
+        mutableStateOf("BREAKDOWN")
+    }
+
+    var problemDetails by remember {
+
+        mutableStateOf("")
+    }
+
+
+    fun sessionValid(): Boolean =
+
+        tokens.isLoggedIn() &&
+        tokens.getUserRole() == "user" &&
+        tokens.loginInstance() == session
+
+
+    fun auth(): String {
+
+        check(sessionValid()) {
+
+            "Driver session expired."
+        }
+
+        return "Bearer ${tokens.getAuthToken()}"
+    }
+
+
+    suspend fun refresh() {
+
+        if (loading) return
+
+        loading = true
+
+        try {
+
+            val response = RetrofitClient.apiService
+                .getDriverRescueNavigation(
+                    auth(),
+                    dispatchId
+                )
+
+            check(sessionValid())
+
+            if (
+                response.code() == 401 ||
+                response.code() == 403 ||
+                response.code() == 404
+            ) {
+
+                snapshot = null
+
+                current = false
+
+                unavailable = true
+
+                error =
+                    "Rescue unavailable or driver access changed."
+
+                return
+            }
+
+            val result =
+                requireFleetData(response)
+                    .asJsonObject
+
+            check(
+                result.numberValue("dispatch_id") ==
+                    dispatchId
+            ) {
+
+                "Unexpected rescue identity."
+            }
+
+            if (socketRejected) {
+                socketRejected = false
+                socketGeneration++
+            }
+
+            snapshot = result
+
+            current = true
+
+            unavailable = false
+
+            error = null
+
+        } catch (e: CancellationException) {
+
+            throw e
+
+        } catch (e: Exception) {
+
+            current = false
+
+            error =
+                e.message ?: "Unable to refresh rescue."
+
+            if (!sessionValid()) {
+
+                snapshot = null
+
+                unavailable = true
+            }
+
+        } finally {
+
+            loading = false
+        }
+    }
+
+
+    fun perform(
+        operation: suspend () -> Unit
+    ) {
+
+        if (
+            busy ||
+            loading ||
+            !current ||
+            !sessionValid()
+        ) return
+
+        busy = true
+
+        error = null
+
+        notice = null
+
+        scope.launch {
+
+            try {
+
+                operation()
+
+                check(sessionValid())
+
+                notice =
+                    "Server confirmed rescue update."
+
+            } catch (e: CancellationException) {
+
+                throw e
+
+            } catch (e: Exception) {
+
+                notice =
+                    "Action not confirmed: " +
+                        (e.message ?: "Connection unavailable")
+
+            } finally {
+
+                current = false
+
+                try {
+
+                    refresh()
+
+                } finally {
+
+                    busy = false
+                }
+            }
+        }
+    }
+
+
+    // Initial REST snapshot and periodic refresh.
+    // WebSocket transport will be connected separately.
+
+    LaunchedEffect(
+        session,
+        dispatchId
+    ) {
+
+        while (
+            sessionValid()
+        ) {
+
+            if (
+                !busy && !loading &&
+                !socketConnected
+            ) {
+
+                refresh()
+            }
+
+            delay(5000L)
+        }
+    }
+
+
+
+    val socketId = dispatchId
+
+    LaunchedEffect(
+        session,
+        socketId,
+        socketGeneration
+    ) {
+
+        socketConnected = false
+
+        if (
+            socketId == null ||
+            socketId <= 0L ||
+            socketRejected ||
+            !sessionValid()
+        ) return@LaunchedEffect
+
+        val socketToken = tokens.getAuthToken()
+            ?: return@LaunchedEffect
+
+        val socketServer = tokens.getServerUrl()
+
+        RescueWebSocket.observe(
+
+            baseUrl = socketServer,
+
+            path = "/ws/users/driver/dispatches/$socketId/navigation",
+
+            authorization = "Bearer $socketToken",
+
+            dispatchId = socketId,
+
+            validSession = {
+                sessionValid() &&
+                tokens.getAuthToken() == socketToken &&
+                tokens.getServerUrl() == socketServer
+            },
+
+            onSnapshot = { incoming ->
+
+                if (sessionValid() && !busy && !loading) {
+
+                    val previousRevision =
+                        snapshot?.numberValue("revision")
+
+                    val incomingRevision =
+                        incoming.numberValue("revision")
+
+                    if (
+                        incomingRevision != null &&
+                        (
+                            previousRevision == null ||
+                            incomingRevision >= previousRevision
+                        )
+                    ) {
+
+                        snapshot = incoming
+
+                        current = true
+
+                        error = null
+                    }
+                }
+            },
+
+            onConnection = { connected ->
+
+                socketConnected = connected
+
+                if (!connected) {
+
+                    current = false
+                }
+            },
+
+            onAccessRejected = {
+
+                socketRejected = true
+
+                socketConnected = false
+
+                snapshot = null
+
+                current = false
+
+                error = "Live rescue access unavailable."
+
+                unavailable = true
+            }
+        )
+    }
+
+    val state = snapshot
+
+    val status =
+        state?.textValue("status")
+            ?: "UNKNOWN"
+
+    val revision =
+        state?.numberValue("revision")
+
+    val action =
+        rescueAction(status)
+
+    val enabled =
+        current &&
+        !busy &&
+        !loading &&
+        revision != null &&
+        sessionValid()
+
+    val location =
+        state?.objectValue("location")
+
+    val online =
+        com.accidentguard.ui.components.freshRescueFix(state) && current &&
+        state?.textValue("connectivity") == "ONLINE" &&
+        location?.flagValue("is_live") == true
+
+    val eta =
+        state?.textValue("eta_seconds")
+            ?.toDoubleOrNull()
+            ?.takeIf {
+                it.isFinite() && it >= 0
+            }
+
+    val distance =
+        state?.textValue("remaining_distance_m")
+            ?.toDoubleOrNull()
+            ?.takeIf {
+                it.isFinite() && it >= 0
+            }
+
+    val progress =
+        state?.textValue("progress_percent")
+            ?.toFloatOrNull()
+            ?.takeIf {
+                it.isFinite() &&
+                    it in 0f..100f
+            }
+
+    val reportable =
+        status in setOf(
+
+            "ASSIGNED",
+
+            "EN_ROUTE_TO_VICTIM",
+
+            "ARRIVED_AT_VICTIM",
+
+            "PATIENT_PICKED_UP",
+
+            "EN_ROUTE_TO_HOSPITAL"
+        )
+
+    Scaffold(
+
+        containerColor = colors.background,
+
+        topBar = {
+
+            UserTopBar(
+
+                title = "Active Rescue",
+
+                subtitle = "Rescue #$dispatchId",
+
+                onBackClick = {
+
+                    if (!busy) {
+
+                        navController.popBackStack()
+                    }
+                }
+            )
+        }
+    ) { padding ->
+
+        Column(
+
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(
+                    rememberScrollState()
+                )
+                .padding(16.dp),
+
+            verticalArrangement =
+                Arrangement.spacedBy(14.dp)
+        ) {
+
+            if (
+                loading && state == null ||
+                busy
+            ) {
+
+                LinearProgressIndicator(
+                    Modifier.fillMaxWidth()
+                )
+            }
+
+            error?.let {
+
+                Text(
+
+                    it,
+
+                    color = UserDangerRed
+                )
+            }
+
+            notice?.let {
+
+                Text(it)
+            }
+
+            if (state != null) {
+
+                Card(
+
+                    modifier = Modifier.fillMaxWidth(),
+
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+
+                    Column(
+
+                        Modifier.padding(16.dp),
+
+                        verticalArrangement =
+                            Arrangement.spacedBy(8.dp)
+                    ) {
+
+                        Text(
+
+                            rescueLabel(status),
+
+                            style = MaterialTheme.typography
+                                .headlineSmall,
+
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        Text(
+
+                            when {
+
+                                !current ->
+                                    "Connection unavailable - last received status"
+
+                                online ->
+                                    "Ambulance GPS online"
+
+                                else ->
+                                    "Live GPS unavailable"
+                            }
+                        )
+
+                        Text(
+
+                            "GPS service: " +
+                                rescueLabel(
+                                    gpsState.status
+                                )
+                        )
+
+                        if (
+                            !gpsState.running &&
+                            current
+                        ) {
+
+                            OutlinedButton(
+
+                                enabled = !busy,
+
+                                onClick = {
+
+                                    if (
+                                        !AmbulanceGpsService
+                                            .start(context)
+                                    ) {
+
+                                        notice =
+                                            "Enable precise GPS and retry."
+                                    }
+                                }
+                            ) {
+
+                                Text("Resume GPS Tracking")
+                            }
+                        }
+                    }
+                }
+
+                val mapSnapshot = remember(
+                    state,
+                    current
+                ) {
+
+                    state.deepCopy().apply {
+
+                        if (!current) {
+
+                            addProperty(
+                                "connectivity",
+                                "OFFLINE"
+                            )
+
+                            objectValue("location")
+                                ?.addProperty(
+                                    "is_live",
+                                    false
+                                )
+
+                            addProperty(
+                                "route_available",
+                                false
+                            )
+                        }
+                    }
+                }
+
+                LiveRescueMap(
+
+                    snapshot = mapSnapshot,
+
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                )
+
+                Card(
+
+                    modifier = Modifier.fillMaxWidth(),
+
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+
+                    Column(
+
+                        Modifier.padding(16.dp),
+
+                        verticalArrangement =
+                            Arrangement.spacedBy(10.dp)
+                    ) {
+
+                        Text(
+
+                            when (
+                                state.textValue(
+                                    "navigation_leg"
+                                )
+                            ) {
+
+                                "TO_VICTIM" ->
+                                    "Navigate to patient"
+
+                                "TO_HOSPITAL" ->
+                                    "Navigate to hospital"
+
+                                else ->
+                                    "Navigation not active"
+                            },
+
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        Row(
+
+                            Modifier.fillMaxWidth(),
+
+                            horizontalArrangement =
+                                Arrangement.SpaceBetween
+                        ) {
+
+                            Column {
+
+                                Text(
+
+                                    if (
+                                        online &&
+                                        eta != null
+                                    ) {
+
+                                        "${kotlin.math.ceil(eta / 60).toInt()} min"
+
+                                    } else "--",
+
+                                    style = MaterialTheme
+                                        .typography.headlineMedium
+                                )
+
+                                Text("Estimated ETA")
+                            }
+
+                            Column {
+
+                                Text(
+
+                                    if (
+                                        online &&
+                                        distance != null
+                                    ) {
+
+                                        String.format(
+
+                                            Locale.US,
+
+                                            "%.2f km",
+
+                                            distance / 1000.0
+                                        )
+
+                                    } else "--",
+
+                                    style = MaterialTheme
+                                        .typography.headlineMedium
+                                )
+
+                                Text("Remaining distance")
+                            }
+                        }
+
+                        if (
+                            online &&
+                            progress != null
+                        ) {
+
+                            LinearProgressIndicator(
+
+                                progress = progress / 100f,
+
+                                modifier =
+                                    Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Text(
+
+                            "Estimated route time. Live traffic is not included.",
+
+                            style = MaterialTheme
+                                .typography.bodySmall
+                        )
+                    }
+                }
+
+                action?.let { next ->
+
+                    Button(
+
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp),
+
+                        enabled = enabled,
+
+                        onClick = {
+
+                            pendingRevision = revision
+
+                            pendingAction = next
+                        }
+                    ) {
+
+                        Text(next.label)
+                    }
+                }
+
+                if (
+                    status == "HANDOVER_PENDING"
+                ) {
+
+                    Text(
+
+                        "Waiting for receiving hospital to confirm patient handover.",
+
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (
+                    status == "ASSISTANCE_REQUIRED"
+                ) {
+
+                    Text(
+
+                        "Hospital assistance required. Original rescue remains active.",
+
+                        color = UserDangerRed,
+
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (reportable) {
+
+                    OutlinedButton(
+
+                        modifier = Modifier.fillMaxWidth(),
+
+                        enabled = enabled,
+
+                        onClick = {
+
+                            pendingRevision = revision
+
+                            problemType = "BREAKDOWN"
+
+                            problemDetails = ""
+
+                            problemDialog = true
+                        }
+                    ) {
+
+                        Text(
+
+                            "Report Ambulance Problem",
+
+                            color = UserDangerRed
+                        )
+                    }
+                }
+            }
+
+            if (unavailable) {
+
+                OutlinedButton(
+
+                    modifier = Modifier.fillMaxWidth(),
+
+                    onClick = {
+
+                        navController.popBackStack()
+                    }
+                ) {
+
+                    Text("Return to Duty Dashboard")
+                }
+            }
+
+            TextButton(
+
+                enabled = !busy && !loading,
+
+                onClick = {
+
+                    scope.launch {
+                        refresh()
+                    }
+                }
+            ) {
+
+                Text("Refresh Rescue")
+            }
+        }
+    }
+
+
+    pendingAction?.let { selected ->
+
+        AlertDialog(
+
+            onDismissRequest = {
+
+                pendingAction = null
+            },
+
+            title = {
+
+                Text(selected.label)
+            },
+
+            text = {
+
+                Text(
+
+                    "Confirm only after this rescue step has actually been completed."
+                )
+            },
+
+            confirmButton = {
+
+                Button(
+
+                    enabled = enabled &&
+                        pendingRevision == revision,
+
+                    onClick = {
+
+                        val expected =
+                            pendingRevision
+                                ?: return@Button
+
+                        pendingAction = null
+
+                        perform {
+
+                            requireFleetData(
+
+                                RetrofitClient.apiService
+                                    .performDriverRescueAction(
+
+                                        auth(),
+
+                                        dispatchId,
+
+                                        mapOf(
+
+                                            "action" to
+                                                selected.code,
+
+                                            "expected_revision" to
+                                                expected
+                                        )
+                                    )
+                            )
+                        }
+                    }
+                ) {
+
+                    Text("Confirm")
+                }
+            },
+
+            dismissButton = {
+
+                TextButton(
+
+                    onClick = {
+
+                        pendingAction = null
+                    }
+                ) {
+
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+
+    if (problemDialog) {
+
+        AlertDialog(
+
+            onDismissRequest = {
+
+                problemDialog = false
+            },
+
+            title = {
+
+                Text("Report Emergency Assistance")
+            },
+
+            text = {
+
+                Column(
+
+                    verticalArrangement =
+                        Arrangement.spacedBy(8.dp)
+                ) {
+
+                    listOf(
+
+                        "BREAKDOWN" to
+                            "Ambulance breakdown",
+
+                        "AMBULANCE_ACCIDENT" to
+                            "Ambulance accident"
+
+                    ).forEach { (code, label) ->
+
+                        Row {
+
+                            RadioButton(
+
+                                selected =
+                                    problemType == code,
+
+                                onClick = {
+
+                                    problemType = code
+                                }
+                            )
+
+                            Text(
+
+                                label,
+
+                                modifier = Modifier.padding(
+                                    top = 12.dp
+                                )
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+
+                        value = problemDetails,
+
+                        onValueChange = {
+
+                            problemDetails =
+                                it.take(500)
+                        },
+
+                        label = {
+
+                            Text("Problem details")
+                        },
+
+                        modifier =
+                            Modifier.fillMaxWidth()
+                    )
+
+                    Text(
+
+                        "The original patient rescue will remain active. The hospital must arrange assistance."
+                    )
+                }
+            },
+
+            confirmButton = {
+
+                Button(
+
+                    enabled = enabled &&
+                        pendingRevision == revision,
+
+                    onClick = {
+
+                        val expected =
+                            pendingRevision
+                                ?: return@Button
+
+                        val type = problemType
+
+                        val details = problemDetails
+
+                        problemDialog = false
+
+                        perform {
+
+                            requireFleetData(
+
+                                RetrofitClient.apiService
+                                    .reportAmbulanceProblem(
+
+                                        auth(),
+
+                                        dispatchId,
+
+                                        mapOf(
+
+                                            "problem_type" to type,
+
+                                            "details" to details,
+
+                                            "expected_revision" to
+                                                expected
+                                        )
+                                    )
+                            )
+                        }
+                    }
+                ) {
+
+                    Text("Report Problem")
+                }
+            },
+
+            dismissButton = {
+
+                TextButton(
+
+                    onClick = {
+
+                        problemDialog = false
+                    }
+                ) {
+
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}

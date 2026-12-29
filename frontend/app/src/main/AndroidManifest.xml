@@ -66,6 +66,13 @@
             android:exported="false"
             android:foregroundServiceType="location" />
 
+        <!-- Ambulance duty GPS tracking -->
+        <service
+            android:name=".data.service.AmbulanceGpsService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+
         <!-- Foreground Service for Emergency Calls -->
         <service
             android:name=".data.service.CallService"

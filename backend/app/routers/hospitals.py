@@ -1,3 +1,4 @@
+from app.services.ambulance_reservations import active_reservation, registered_ambulance_exists, managed_hospital, managed_dispatch_exists
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func
@@ -210,7 +211,32 @@ def dispatch_ambulance(
     available = current_hospital.available_ambulances
     if available is None or available <= 0 or current_hospital.total_ambulances is None or available > current_hospital.total_ambulances:
         return error_response("FLEET_UNAVAILABLE", "No confirmed ambulance capacity", 409)
+
+    if managed_hospital(db, current_hospital.id):
+        db.rollback()
+        return error_response(
+            "REGISTERED_FLEET_REQUIRED",
+            "Use the registered ambulance dispatch workflow",
+            409,
+        )
+
+    if active_reservation(db, accident_id=accident.id):
+        db.rollback()
+        return error_response(
+            "ACTIVE_RESCUE",
+            "Emergency already has a reserved ambulance",
+            409,
+        )
+
     registration = dispatch_in.ambulance_number.upper()
+
+    if registered_ambulance_exists(db, registration):
+        db.rollback()
+        return error_response(
+            "REGISTERED_AMBULANCE_REQUIRED",
+            "Registered ambulance requires the managed dispatch workflow",
+            409,
+        )
     normalized = func.replace(func.replace(func.upper(HospitalEmergencyAlert.ambulance_number), " ", ""), "-", "")
     busy = db.query(HospitalEmergencyAlert).filter(
         HospitalEmergencyAlert.hospital_id == current_hospital.id,
@@ -281,6 +307,14 @@ def admit_patient(
     ):
         return error_response("INVALID_NOTES", "Admission notes must be text up to 10000 characters", 422)
     accident = lock_assignment(db, alert, current_hospital)
+    if managed_dispatch_exists(db, accident.id):
+        db.rollback()
+        return error_response(
+            "MANAGED_HANDOVER_REQUIRED",
+            "Complete the managed rescue handover workflow",
+            409,
+        )
+
     if alert.status == "ADMITTED":
         return success_response(format_alert_response(alert, db), "Already admitted")
     if alert.status != "DISPATCHED" or not accident.status.startswith("ambulance_dispatched"):
@@ -328,4 +362,10 @@ def get_hospital_stats(current_hospital: Hospital = Depends(get_current_hospital
         "total_ambulances": current_hospital.total_ambulances,
         "available_ambulances": current_hospital.available_ambulances
     }
+    from app.models import Ambulance
+    from app.services.ambulance_readiness import ready_fleet
+    registered = db.query(Ambulance).filter_by(hospital_id=current_hospital.id)
+    if registered.first() is not None:
+        stats["total_ambulances"] = registered.filter_by(is_active=True).count()
+        stats["available_ambulances"] = len(ready_fleet(db, current_hospital))
     return success_response(data=stats, message="Hospital stats fetched")

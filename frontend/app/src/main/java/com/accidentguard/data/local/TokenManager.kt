@@ -62,6 +62,7 @@ class TokenManager(context: Context) {
         prefs.edit().putString("login_instance", java.util.UUID.randomUUID().toString()).apply()
         com.accidentguard.data.service.CallRuntime.invalidate(app)
         LocationService.endSession(app)
+        com.accidentguard.data.service.AmbulanceGpsService.stop(app)
         LiveSyncHub.clear()
     }
 

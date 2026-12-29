@@ -12,6 +12,14 @@ sealed class Screen(val route: String) {
     object AccidentHistory : Screen("accident_history")
     object EmergencyContacts : Screen("emergency_contacts")
     object Settings : Screen("settings")
+    object AmbulanceDuty : Screen("ambulance_duty")
+    object FamilyRescue : Screen("family_rescue")
+
+    object DriverRescue : Screen("driver_rescue/{dispatchId}") {
+        fun createRoute(dispatchId: Long) =
+            "driver_rescue/$dispatchId"
+    }
+
 
     // New Screens from Reference Design
     object MyVehicles : Screen("my_vehicles")

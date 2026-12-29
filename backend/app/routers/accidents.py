@@ -1,3 +1,4 @@
+from app.services.ambulance_reservations import active_reservation
 
 from fastapi import APIRouter, Depends
 import hashlib
@@ -260,6 +261,15 @@ def cancel_accident_alert(
 
     # All hospital transitions lock the parent incident first.
     db.refresh(accident, with_for_update=True)
+
+    if active_reservation(db, accident_id=accident.id):
+        db.rollback()
+        return error_response(
+            "ACTIVE_RESCUE",
+            "An active rescue must be resolved before cancellation",
+            409,
+        )
+
     if accident.status == "cancelled":
         CallOrchestrationService.cancel_call_session(db, accident_id)
         db.commit()

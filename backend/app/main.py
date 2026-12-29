@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from app.config import settings
 from app.utils.response import success_response, error_response
 from app.routers import routing, auth, vehicles, gps, sensors, accidents, contacts, hospitals, hospital_web, calls
+from app.routers import ambulances, ambulance_drivers, ambulance_duty, ambulance_dispatch, ambulance_gps, ambulance_tracking, ambulance_stream
 import firebase_admin
 from firebase_admin import credentials
 import os
@@ -23,15 +24,23 @@ if settings.FIREBASE_SERVICE_ACCOUNT_PATH and os.path.exists(settings.FIREBASE_S
 else:
     print("Firebase Service Account path not found. Push notifications will be disabled.")
 
+from app.services.ambulance_route_scheduler import (
+    shutdown_routing_scheduler,
+)
+
+
 @asynccontextmanager
 async def lifespan(app):
     worker = asyncio.create_task(run(SessionLocal))
     try:
         yield
     finally:
-        worker.cancel()
-        with suppress(asyncio.CancelledError):
-            await worker
+        try:
+            await shutdown_routing_scheduler()
+        finally:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
 
 
 app = FastAPI(
@@ -58,6 +67,13 @@ app.include_router(sensors.router)
 app.include_router(accidents.router)
 app.include_router(contacts.router)
 app.include_router(hospitals.router)
+app.include_router(ambulances.router)
+app.include_router(ambulance_drivers.router)
+app.include_router(ambulance_duty.router)
+app.include_router(ambulance_dispatch.router)
+app.include_router(ambulance_gps.router)
+app.include_router(ambulance_tracking.router)
+app.include_router(ambulance_stream.router)
 app.include_router(hospital_web.router)
 app.include_router(calls.router)
 app.include_router(routing.router)

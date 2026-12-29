@@ -32,6 +32,8 @@ import com.accidentguard.ui.call.IncomingCallScreen
 import com.accidentguard.ui.contacts.EmergencyContactsScreen
 import com.accidentguard.ui.crash.CrashAlertScreen
 import com.accidentguard.ui.dashboard.DashboardScreen
+import com.accidentguard.ui.driver.AmbulanceDutyScreen
+import com.accidentguard.ui.driver.DriverRescueScreen
 import com.accidentguard.ui.hospital.HospitalDashboardScreen
 import com.accidentguard.ui.location.GpsRequiredScreen
 import com.accidentguard.ui.location.LiveLocationScreen
@@ -50,6 +52,7 @@ import com.accidentguard.ui.emergency.EmergencyOverviewScreen
 import com.accidentguard.ui.emergency.EmergencyTimelineScreen
 import com.accidentguard.ui.emergency.HospitalResponseScreen
 import com.accidentguard.ui.emergency.AmbulanceTrackingScreen
+import com.accidentguard.ui.emergency.FamilyRescueLookupScreen
 import com.accidentguard.ui.emergency.AdmissionStatusScreen
 import com.accidentguard.ui.notification.UserNotificationsScreen
 import com.accidentguard.ui.profile.UserProfileScreen
@@ -323,7 +326,15 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
             // A logout popUpTo alone leaves these available for restoreState.
             LaunchedEffect(navController) {
                 navController.graph.mapNotNull { it.route }.forEach { route ->
-                    navController.clearBackStack(route)
+                    try {
+                        navController.clearBackStack(route)
+                    } catch (e: NullPointerException) {
+                        android.util.Log.w(
+                            "AccidentGuardNavigation",
+                            "Unable to clear saved navigation state",
+                            e
+                        )
+                    }
                 }
             }
 
@@ -454,9 +465,39 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
             SettingsScreen(navController, tokenManager, viewModel())
         }
 
+        composable(Screen.AmbulanceDuty.route) {
+
+            AmbulanceDutyScreen(navController)
+        }
+
+        composable(
+            route = Screen.DriverRescue.route,
+            arguments = listOf(
+                navArgument("dispatchId") {
+                    type = NavType.LongType
+                }
+            )
+        ) { entry ->
+
+            val dispatchId =
+                entry.arguments?.getLong("dispatchId")
+                    ?: return@composable
+
+            DriverRescueScreen(
+                navController,
+                dispatchId
+            )
+        }
+
+
         composable(Screen.EmergencyContacts.route) {
             EmergencyContactsScreen(navController, viewModel())
         }
+
+        composable(Screen.FamilyRescue.route) {
+            FamilyRescueLookupScreen(navController)
+        }
+
 
         composable(Screen.AccidentHistory.route) {
             AccidentHistoryScreen(navController, viewModel())

@@ -93,6 +93,21 @@ fun EmergencyContactsScreen(
                     }
                 },
                 actions = {
+
+                    IconButton(
+                        onClick = {
+                            navController.navigate(
+                                Screen.FamilyRescue.route
+                            )
+                        }
+                    ) {
+                        Icon(
+                            Icons.Rounded.LocalShipping,
+                            contentDescription = "Track family rescue",
+                            tint = Color.White
+                        )
+                    }
+
                     IconButton(
                         onClick = {
                             addValidationError = null

@@ -35,7 +35,7 @@ import androidx.compose.foundation.verticalScroll
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AmbulanceTrackingScreen(
+fun LegacyPlannedAmbulanceTrackingScreen(
     navController: NavController,
     accidentId: String = ""
 ) {
@@ -325,5 +325,51 @@ fun PhaseChip(label: String, isDone: Boolean, isActive: Boolean) {
             fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
             color = if (isActive) BrandPurplePrimary else TextSecondary
         )
+    }
+}
+
+
+@Composable
+fun AmbulanceTrackingScreen(
+    navController: NavController,
+    accidentId: String = ""
+) {
+    val syncViewModel: UserEmergencySyncViewModel = viewModel()
+
+    val syncedList by syncViewModel.syncedEmergencies.collectAsState()
+
+    val backendId = syncedList
+        .find { it.emergencyId == accidentId }
+        ?.backendAccidentId
+        ?: accidentId.toLongOrNull() // Backend authorizes the incident even before history synchronizes.
+
+    if (backendId != null && backendId > 0L) {
+
+        ManagedRescueTrackingScreen(
+            accidentId = backendId,
+            onBack = {
+                navController.popBackStack()
+            }
+        )
+
+    } else {
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+
+            Text("Requested emergency unavailable.")
+
+            TextButton(
+                onClick = {
+                    navController.popBackStack()
+                }
+            ) {
+                Text("Back")
+            }
+        }
     }
 }
