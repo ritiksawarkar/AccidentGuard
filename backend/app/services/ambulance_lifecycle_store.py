@@ -1,4 +1,7 @@
 import json
+from app.services.assisted_rescue_policy import (
+    enabled as assisted_enabled, valid_attestation, gps_failure_allows_assistance,
+)
 
 from app.models import (
     Accident,
@@ -29,6 +32,8 @@ from app.services.ambulance_arrival import (
     verify_arrival,
 )
 
+from app.services.ambulance_route_retirement import retire_completed_routes
+
 from app.services.ambulance_route_store import (
     locked,
 )
@@ -44,6 +49,9 @@ def apply_driver_action(
     *,
     problem_type=None,
     problem_details=None,
+    assisted_hospital_id=None,
+    assisted_reason=None,
+    driver_contact_confirmed=False,
 ):
 
     with db.begin():
@@ -165,6 +173,14 @@ def apply_driver_action(
             )
 
 
+        assisted = assisted_hospital_id is not None
+        if assisted:
+            if (not assisted_enabled() or action not in {"ARRIVE_AT_VICTIM", "ARRIVE_AT_HOSPITAL"}
+                    or assisted_hospital_id != hospital_id
+                    or (action == "ARRIVE_AT_HOSPITAL" and dispatch.receiving_hospital_id != hospital_id)
+                    or not valid_attestation(assisted_reason, driver_contact_confirmed)):
+                raise LifecycleError("ASSISTED_ARRIVAL_NOT_ALLOWED")
+
         if action == "REPORT_PROBLEM":
 
             return report_rescue_problem(
@@ -258,11 +274,13 @@ def apply_driver_action(
                 now=timestamp,
             )
 
-            if not arrival.verified:
-
-                raise LifecycleError(
-                    arrival.reason
-                )
+            if assisted:
+                if arrival.verified:
+                    raise LifecycleError("NORMAL_ARRIVAL_AVAILABLE")
+                if not gps_failure_allows_assistance(arrival.reason, latest, arrival=True):
+                    raise LifecycleError(arrival.reason)
+            elif not arrival.verified:
+                raise LifecycleError(arrival.reason)
 
         previous_status = dispatch.status
 
@@ -289,7 +307,15 @@ def apply_driver_action(
             "action": action
         }
 
-        if arrival is not None:
+        if assisted:
+            history_reason["arrival"] = {
+                "verified": False,
+                "method": "HOSPITAL_ATTESTED_DRIVER_CONTACT",
+                "gps_failure": arrival.reason,
+                "driver_user_id": driver_user_id,
+                "reason": assisted_reason.strip(),
+            }
+        elif arrival is not None:
 
             history_reason["arrival"] = {
 
@@ -319,11 +345,11 @@ def apply_driver_action(
 
                 new_status=dispatch.status,
 
-                actor_type="DRIVER",
+                actor_type="HOSPITAL" if assisted else "DRIVER",
 
-                actor_user_id=driver_user_id,
+                actor_user_id=None if assisted else driver_user_id,
 
-                actor_hospital_id=None,
+                actor_hospital_id=assisted_hospital_id if assisted else None,
 
                 revision=dispatch.revision,
 
@@ -358,6 +384,7 @@ def apply_driver_action(
                 "DRIVER",
             ),
 
+            "assisted_arrival": assisted,
             "arrival_verified": (
                 arrival.verified
                 if arrival is not None
@@ -606,6 +633,7 @@ def confirm_handover(
         # Registered fleet availability is based on
         # reservations, not legacy ambulance counters.
 
+        retire_completed_routes(db, dispatch, timestamp)
         db.delete(reservation)
 
         db.flush()

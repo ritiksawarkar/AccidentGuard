@@ -31,6 +31,7 @@ class RouteProgress:
 
     off_route: bool
     reliable: bool
+    approximate: bool = False
 
 
 def finite(value):
@@ -414,6 +415,22 @@ def calculate_progress(
         and not progress_conflict
     )
 
+    # A distinct display-only mode; never make moderate fixes reliable.
+    # Require a previous reliable route position and reject ambiguous nearby legs.
+    ambiguity = any(
+        abs(item["travelled"] - selected["travelled"]) > max(60.0, 2 * accuracy_m)
+        and item["deviation"] <= selected["deviation"] + accuracy_m
+        for item in nearby
+    )
+    approximate = (
+        30.0 < accuracy_m <= 60.0
+        and previous_travelled_m is not None
+        and abs(travelled - previous_travelled_m) <= 120.0
+        and selected["deviation"] <= 20.0
+        and not direction_conflict and not progress_conflict and not ambiguity
+        and route_distance_m > 0
+    )
+
     eta = None
 
     if reliable and route_distance_m > 0:
@@ -451,4 +468,5 @@ def calculate_progress(
         off_route=off_route,
 
         reliable=reliable,
+        approximate=approximate,
     )

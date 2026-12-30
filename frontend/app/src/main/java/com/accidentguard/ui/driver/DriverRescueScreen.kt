@@ -1,5 +1,6 @@
 package com.accidentguard.ui.driver
 
+import android.os.SystemClock
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -22,6 +23,7 @@ import com.accidentguard.ui.theme.*
 import com.accidentguard.hospitalmodule.ui.screens.requireFleetData
 
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -113,6 +115,24 @@ fun DriverRescueScreen(
 
     val gpsState by AmbulanceGpsService.state
         .collectAsState()
+    val localLocation by AmbulanceGpsService.displayLocation.collectAsState()
+    val originalServer = remember(session) { tokens.getServerUrl() }
+    val originalToken = remember(session) { tokens.getAuthToken() }
+    val localFix = localLocation?.takeIf {
+        it.session == session && it.server == originalServer &&
+            tokens.getServerUrl() == originalServer && tokens.getAuthToken() == originalToken
+    }?.fix
+    var localFresh by remember(localFix) {
+        mutableStateOf(localFix?.let { SystemClock.elapsedRealtime() - it.elapsedMs in 0L..15_000L } == true)
+    }
+    LaunchedEffect(localFix) {
+        val age = localFix?.let { SystemClock.elapsedRealtime() - it.elapsedMs }
+        localFresh = age != null && age in 0L..15_000L
+        if (localFresh && age != null) {
+            delay((15_001L - age).coerceAtLeast(1L))
+            localFresh = false
+        }
+    }
 
     var snapshot by remember(dispatchId) {
 
@@ -134,9 +154,13 @@ fun DriverRescueScreen(
         mutableStateOf<String?>(null)
     }
 
-    var notice by remember {
-
+    // Keep action feedback separate from transient REST/WebSocket errors.
+    var notice by remember(session, dispatchId) {
         mutableStateOf<String?>(null)
+    }
+
+    var arrivalChecking by remember(session, dispatchId) {
+        mutableStateOf(false)
     }
 
     var socketConnected by remember {
@@ -191,7 +215,9 @@ fun DriverRescueScreen(
 
         tokens.isLoggedIn() &&
         tokens.getUserRole() == "user" &&
-        tokens.loginInstance() == session
+        tokens.loginInstance() == session &&
+        tokens.getAuthToken() == originalToken &&
+        tokens.getServerUrl() == originalServer
 
 
     fun auth(): String {
@@ -344,6 +370,75 @@ fun DriverRescueScreen(
     }
 
 
+    suspend fun performArrival(selected: RescueAction, expected: Long) {
+        val originalToken = tokens.getAuthToken()
+        val originalServer = tokens.getServerUrl()
+        fun sameSession(): Boolean = sessionValid() &&
+            tokens.getAuthToken() == originalToken && tokens.getServerUrl() == originalServer
+
+        check(sameSession()) { "Driver session changed." }
+        val deadline = SystemClock.elapsedRealtime() + ArrivalVerificationPolicy.GPS_WAIT_BUDGET_MS
+        val boostToken = AmbulanceGpsService.beginArrivalVerification(context)
+        arrivalChecking = true
+        notice = "Verifying arrival automatically. No need to press the button again."
+        try {
+            for (attempt in 1..ArrivalVerificationPolicy.MAX_ATTEMPTS) {
+                check(sameSession()) { "Driver session changed." }
+                val beforeUpload = AmbulanceGpsService.state.value.lastUploadElapsedMs ?: -1L
+                // A successful reply is required. Never repeat an ambiguous
+                // network failure or use a new revision without user consent.
+                val response = RetrofitClient.apiService.performDriverRescueAction(
+                    auth(), dispatchId,
+                    mapOf("action" to selected.code, "expected_revision" to expected)
+                )
+                check(sameSession()) { "Driver session changed." }
+                if (response.isSuccessful) {
+                    requireFleetData(response)
+                    return
+                }
+                val code = try {
+                    val raw = response.errorBody()?.string()
+                    if (raw.isNullOrBlank()) null else
+                        JsonParser.parseString(raw).asJsonObject
+                            .getAsJsonObject("error")?.get("code")?.asString
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                val failure = ArrivalVerificationPolicy.failureMessage(code, response.code())
+                if (!ArrivalVerificationPolicy.canRetry(response.code(), code) ||
+                    attempt == ArrivalVerificationPolicy.MAX_ATTEMPTS) {
+                    throw IllegalStateException(failure)
+                }
+                notice = "Waiting for a fresh, accurate GPS fix. Verification will retry automatically."
+                var ready = false
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    check(sameSession()) { "Driver session changed." }
+                    if (!AmbulanceGpsService.requirementsReady(context)) break
+                    val gps = AmbulanceGpsService.state.value
+                    if (ArrivalVerificationPolicy.freshAcknowledgedFix(
+                            gps.running, gps.status, gps.accuracyM, gps.lastUploadElapsedMs,
+                            beforeUpload, SystemClock.elapsedRealtime()
+                        )) {
+                        ready = true
+                        break
+                    }
+                    if (!gps.running) break
+                    delay(350L)
+                }
+                if (!ready || SystemClock.elapsedRealtime() >= deadline) {
+                    throw IllegalStateException(failure)
+                }
+                // Retry only after an explicitly rejected GPS check and a newer
+                // server-acknowledged fix. The original revision still applies.
+            }
+        } finally {
+            AmbulanceGpsService.endArrivalVerification(boostToken)
+            arrivalChecking = false
+        }
+    }
+
     // Initial REST snapshot and periodic refresh.
     // WebSocket transport will be connected separately.
 
@@ -462,7 +557,7 @@ fun DriverRescueScreen(
         )
     }
 
-    val state = snapshot
+    val state = snapshot?.takeIf { sessionValid() }
 
     val status =
         state?.textValue("status")
@@ -489,19 +584,17 @@ fun DriverRescueScreen(
         state?.textValue("connectivity") == "ONLINE" &&
         location?.flagValue("is_live") == true
 
-    val eta =
-        state?.textValue("eta_seconds")
-            ?.toDoubleOrNull()
-            ?.takeIf {
-                it.isFinite() && it >= 0
-            }
-
-    val distance =
-        state?.textValue("remaining_distance_m")
-            ?.toDoubleOrNull()
-            ?.takeIf {
-                it.isFinite() && it >= 0
-            }
+    val retainedRoute = com.accidentguard.ui.components.retainedRescueRoute(state)
+    val displayFix = localFix?.takeIf {
+        localFresh && gpsState.running && sessionValid() && !unavailable &&
+            status in setOf("ASSIGNED", "EN_ROUTE_TO_VICTIM", "PATIENT_PICKED_UP", "EN_ROUTE_TO_HOSPITAL")
+    }
+    val lastPercent = state?.textValue("progress_percent")?.toDoubleOrNull()
+    val offlineProgress = remember(retainedRoute, displayFix, online, lastPercent) {
+        if (!online) com.accidentguard.ui.components.offlineRescueEstimate(retainedRoute, displayFix, lastPercent)
+        else null
+    }
+    val estimate = com.accidentguard.ui.components.rescueEstimate(state, retainedRoute, online, offlineProgress)
 
     val progress =
         state?.textValue("progress_percent")
@@ -582,9 +675,8 @@ fun DriverRescueScreen(
                 )
             }
 
-            notice?.let {
-
-                Text(it)
+            if (state == null || action == null) {
+                notice?.let { Text(it) }
             }
 
             if (state != null) {
@@ -684,11 +776,24 @@ fun DriverRescueScreen(
                                     "is_live",
                                     false
                                 )
+                        }
+                    }
+                }
 
-                            addProperty(
-                                "route_available",
-                                false
-                            )
+                com.accidentguard.ui.components.RescueTurnGuidance(
+                    snapshot = state,
+                    live = online && retainedRoute != null && state.textValue("display_eta_type") == "LIVE_ESTIMATED"
+                )
+
+                if (!online && retainedRoute != null) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Cached navigation — not server live", fontWeight = FontWeight.Bold)
+                            val cachedInstruction = offlineProgress?.instruction
+                            if (cachedInstruction != null) {
+                                Text("In approximately ${offlineProgress?.nextTurnM?.toInt() ?: 0} m: $cachedInstruction")
+                            }
+                            Text("Route may have changed. Verify road signs. Rescue actions require server confirmation; do not delay patient care.")
                         }
                     }
                 }
@@ -696,6 +801,8 @@ fun DriverRescueScreen(
                 LiveRescueMap(
 
                     snapshot = mapSnapshot,
+                    drivingMode = true,
+                    localDisplayFix = displayFix,
 
                     modifier = Modifier
                         .fillMaxWidth()
@@ -750,47 +857,26 @@ fun DriverRescueScreen(
 
                                 Text(
 
-                                    if (
-                                        online &&
-                                        eta != null
-                                    ) {
-
-                                        "${kotlin.math.ceil(eta / 60).toInt()} min"
-
-                                    } else "--",
+                                    estimate.eta,
 
                                     style = MaterialTheme
                                         .typography.headlineMedium
                                 )
 
-                                Text("Estimated ETA")
+                                Text(estimate.etaLabel)
                             }
 
                             Column {
 
                                 Text(
 
-                                    if (
-                                        online &&
-                                        distance != null
-                                    ) {
-
-                                        String.format(
-
-                                            Locale.US,
-
-                                            "%.2f km",
-
-                                            distance / 1000.0
-                                        )
-
-                                    } else "--",
+                                    estimate.distance,
 
                                     style = MaterialTheme
                                         .typography.headlineMedium
                                 )
 
-                                Text("Remaining distance")
+                                Text(estimate.distanceLabel)
                             }
                         }
 
@@ -836,7 +922,25 @@ fun DriverRescueScreen(
                         }
                     ) {
 
-                        Text(next.label)
+                        Text(if (arrivalChecking) "Verifying arrival..." else next.label)
+                    }
+                    // Keep action feedback beside the action, even on long maps.
+                    notice?.let { message ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (arrivalChecking) {
+                                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                                }
+                                Text(message)
+                                if (arrivalChecking) {
+                                    Text("Keep the app open. No need to repeat the action.",
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -968,26 +1072,16 @@ fun DriverRescueScreen(
                         pendingAction = null
 
                         perform {
-
-                            requireFleetData(
-
-                                RetrofitClient.apiService
-                                    .performDriverRescueAction(
-
-                                        auth(),
-
-                                        dispatchId,
-
-                                        mapOf(
-
-                                            "action" to
-                                                selected.code,
-
-                                            "expected_revision" to
-                                                expected
-                                        )
+                            if (ArrivalVerificationPolicy.isArrival(selected.code)) {
+                                performArrival(selected, expected)
+                            } else {
+                                requireFleetData(
+                                    RetrofitClient.apiService.performDriverRescueAction(
+                                        auth(), dispatchId,
+                                        mapOf("action" to selected.code, "expected_revision" to expected)
                                     )
-                            )
+                                )
+                            }
                         }
                     }
                 ) {

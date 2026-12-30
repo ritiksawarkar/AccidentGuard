@@ -5,6 +5,8 @@ from app.services.ambulance_progress import (
     calculate_progress,
     RouteProgress,
     finite,
+    haversine,
+    valid_coordinate,
 )
 
 REQUIRED_DEVIATIONS = 3
@@ -281,6 +283,19 @@ def evaluate_sample(
 
             progress=progress,
         )
+
+    # Near the actual destination, a stationary ambulance may be inside a
+    # building/driveway rather than on the mapped road. Do not spend ORS quota
+    # on repeated jitter there. This is not arrival verification.
+    radius = {"TO_VICTIM": 100.0, "TO_HOSPITAL": 150.0}.get(getattr(route, "leg", None))
+    dest_lat = getattr(route, "destination_latitude", None)
+    dest_lon = getattr(route, "destination_longitude", None)
+    if (radius is not None and finite(latest.speed_mps) and
+            0 <= latest.speed_mps <= 1.5 and
+            valid_coordinate(dest_lat, dest_lon) and
+            haversine(latest.latitude, latest.longitude, dest_lat, dest_lon)
+                + latest.accuracy_m <= radius):
+        return reset("NEAR_DESTINATION_STATIONARY")
 
     current = replace(
 

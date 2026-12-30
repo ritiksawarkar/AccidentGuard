@@ -119,6 +119,20 @@ interface ApiService {
         @Body request: RegisteredDispatchRequest
     ): Response<ApiResponse<com.google.gson.JsonElement>>
 
+    @POST("api/hospitals/alerts/{id}/dispatch-registered")
+    suspend fun dispatchAssistedAmbulance(
+        @Header("Authorization") authorization: String,
+        @Path("id") alertId: Long,
+        @Body request: Map<String, @JvmSuppressWildcards Any>
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
+    @POST("api/hospitals/dispatches/{id}/confirm-assisted-arrival")
+    suspend fun confirmAssistedArrival(
+        @Header("Authorization") authorization: String,
+        @Path("id") dispatchId: Long,
+        @Body request: Map<String, @JvmSuppressWildcards Any>
+    ): Response<ApiResponse<com.google.gson.JsonElement>>
+
     @GET("api/hospitals/dispatches")
     suspend fun getRegisteredDispatches(
         @Header("Authorization") authorization: String,

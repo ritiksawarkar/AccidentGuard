@@ -70,3 +70,7 @@ from app.models.ambulance_route_state import AmbulanceRouteState
 __all__ += [
     "AmbulanceRouteState",
 ]
+
+from app.models.ambulance_reliable_location import AmbulanceReliableLocation
+
+__all__ += ["AmbulanceReliableLocation"]

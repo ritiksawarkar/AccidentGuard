@@ -49,9 +49,17 @@ data class AmbulanceGpsState(
 
     val lastUploadAt: Long? = null,
 
-    val error: String? = null
+    val error: String? = null,
+
+    // Monotonic time of the last GPS upload acknowledged by the server.
+    val lastUploadElapsedMs: Long? = null
 )
 
+
+/** Kept in memory only, scoped to the current driver login/server. */
+internal data class DriverDisplayLocation(
+    val session: String, val server: String?, val fix: NavigationDisplayFix
+)
 
 class AmbulanceGpsService : Service() {
 
@@ -65,6 +73,44 @@ class AmbulanceGpsService : Service() {
 
         private const val INTERVAL_MS =
             5000L
+
+        private const val ARRIVAL_INTERVAL_MS = 2000L
+        private const val MAX_ARRIVAL_BOOST_MS = 30000L
+
+        private data class ArrivalBoost(
+            val session: String,
+            val token: Long,
+            val expiresAt: Long
+        )
+
+        @Volatile private var arrivalBoost: ArrivalBoost? = null
+
+        // Only adjusts acquisition cadence. Coordinates and reported accuracy
+        // are never modified, and the server remains the arrival authority.
+        fun beginArrivalVerification(context: Context): Long? {
+            val manager = TokenManager(context)
+            if (!manager.isLoggedIn() || manager.getUserRole() != "user" ||
+                !requirementsReady(context) || !mutableState.value.running) return null
+            val token = SystemClock.elapsedRealtimeNanos()
+            arrivalBoost = ArrivalBoost(
+                manager.loginInstance(), token,
+                SystemClock.elapsedRealtime() + MAX_ARRIVAL_BOOST_MS
+            )
+            return token
+        }
+
+        fun endArrivalVerification(token: Long?) {
+            if (token != null && arrivalBoost?.token == token) arrivalBoost = null
+        }
+
+        private fun arrivalBoostActive(session: String?): Boolean {
+            val request = arrivalBoost ?: return false
+            return session != null && request.session == session &&
+                SystemClock.elapsedRealtime() < request.expiresAt
+        }
+
+        private val mutableDisplayLocation = MutableStateFlow<DriverDisplayLocation?>(null)
+        internal val displayLocation = mutableDisplayLocation.asStateFlow()
 
         private val mutableState =
             MutableStateFlow(AmbulanceGpsState())
@@ -190,6 +236,8 @@ class AmbulanceGpsService : Service() {
 
         fun stop(context: Context) {
 
+            arrivalBoost = null
+            mutableDisplayLocation.value = null
             recoveryRequest = null
 
             RescueAssignmentNotification.clear(context)
@@ -234,12 +282,14 @@ class AmbulanceGpsService : Service() {
     private var rescueMonitorJob: Job? = null
 
     private var latestFix: Location? = null
+    private val displayFilter = NavigationDisplayFilter()
 
     private var nextSequence = 1L
 
     private var recoveryPassword: String? = null
 
     private var reconcileSequence = false
+    private var uncertainFixNs = 0L
 
     private var lastSentFixNs = 0L
 
@@ -306,6 +356,20 @@ class AmbulanceGpsService : Service() {
             return START_NOT_STICKY
         }
 
+        // A different login/generation must never inherit an old GPS sample or sequence.
+        uploadJob?.cancel()
+        rescueMonitorJob?.cancel()
+        callback?.let { client.removeLocationUpdates(it) }
+        callback = null
+        registered = false
+        latestFix = null
+        nextSequence = 1L
+        lastSentFixNs = 0L
+        lastAcceptedWallTime = 0L
+        uncertainFixNs = 0L
+        reconcileSequence = false
+        displayFilter.clear()
+        mutableDisplayLocation.value = null
         ownerSession = requestedSession
 
         ownerToken = tokens.getAuthToken()
@@ -359,7 +423,9 @@ class AmbulanceGpsService : Service() {
                     return@launch
                 }
 
-                registerLocation()
+                var activeInterval = INTERVAL_MS
+                var lastCycleAt = -INTERVAL_MS
+                registerLocation(activeInterval)
 
                 if (recoveryPassword == null) {
                     startRescueMonitor()
@@ -379,6 +445,21 @@ class AmbulanceGpsService : Service() {
                         break
                     }
 
+                    val desiredInterval = if (
+                        recoveryPassword == null && arrivalBoostActive(ownerSession)
+                    ) ARRIVAL_INTERVAL_MS else INTERVAL_MS
+
+                    if (activeInterval != desiredInterval) {
+                        activeInterval = desiredInterval
+                        registerLocation(activeInterval)
+                    }
+
+                    val cycleNow = SystemClock.elapsedRealtime()
+                    if (cycleNow - lastCycleAt < activeInterval) {
+                        delay(500L)
+                        continue
+                    }
+                    lastCycleAt = cycleNow
                     val sample = latestFix
 
                     if (
@@ -438,7 +519,8 @@ class AmbulanceGpsService : Service() {
                         }
                     }
 
-                    delay(INTERVAL_MS)
+                    // Observe boost start/end without launching concurrent uploads.
+                    delay(500L)
                 }
 
             } catch (e: CancellationException) {
@@ -676,9 +758,12 @@ class AmbulanceGpsService : Service() {
 
                 if (sequence != null) {
 
-                    check(sequence < Long.MAX_VALUE)
-
-                    nextSequence = sequence + 1L
+                    nextSequence = GpsReconnectPolicy.nextSequence(1L, sequence)
+                        ?: return false
+                    val captured = location.get("captured_at")
+                        ?.takeIf { it.isJsonPrimitive }?.asString
+                    lastAcceptedWallTime = GpsReconnectPolicy.capturedCutoff(captured)
+                        ?: return false
                 }
             }
 
@@ -699,7 +784,7 @@ class AmbulanceGpsService : Service() {
 
 
     @android.annotation.SuppressLint("MissingPermission")
-    private fun registerLocation() {
+    private fun registerLocation(intervalMs: Long) {
 
         if (!requirementsReady(this)) {
 
@@ -708,14 +793,20 @@ class AmbulanceGpsService : Service() {
             return
         }
 
+        // Discard the old registration, not its valid raw fix. The callback
+        // identity check also rejects late callbacks from earlier registrations.
+        callback?.let { client.removeLocationUpdates(it) }
+        callback = null
+        registered = false
+
         val request = LocationRequest.Builder(
 
             Priority.PRIORITY_HIGH_ACCURACY,
 
-            INTERVAL_MS
+            intervalMs
 
         ).setMinUpdateIntervalMillis(
-            INTERVAL_MS
+            intervalMs
 
         ).setMaxUpdateAgeMillis(
             0L
@@ -758,6 +849,8 @@ class AmbulanceGpsService : Service() {
                 ) {
 
                     latestFix = null
+                    displayFilter.clear()
+                    mutableDisplayLocation.value = null
 
                     publish(
                         "INVALID_GPS_SAMPLE"
@@ -776,6 +869,13 @@ class AmbulanceGpsService : Service() {
                 if (ageMs !in 0L..15000L) return
 
                 latestFix = Location(location)
+                // Separate display estimate: upload() still uses the raw Location above.
+                val display = displayFilter.update(location.latitude, location.longitude,
+                    location.accuracy, location.elapsedRealtimeNanos / 1_000_000L,
+                    if (location.hasSpeed()) location.speed else null)
+                val login = ownerSession
+                mutableDisplayLocation.value = if (display != null && login != null)
+                    DriverDisplayLocation(login, ownerServer, display) else null
             }
         }
 
@@ -1011,21 +1111,24 @@ class AmbulanceGpsService : Service() {
                 ?.asString
                 ?.toLongOrNull()
 
-            if (
-                response.isSuccessful &&
-                response.body()?.success == true &&
-                sequence != null &&
-                sequence >= 0L &&
-                sequence < Long.MAX_VALUE
-            ) {
-
-                nextSequence = maxOf(
-                    nextSequence,
-                    sequence + 1L
-                )
-
+            val next = GpsReconnectPolicy.nextSequence(nextSequence, sequence)
+            val captured = location?.get("captured_at")
+                ?.takeIf { it.isJsonPrimitive }?.asString
+            val cutoff = GpsReconnectPolicy.capturedCutoff(captured)
+            val firstUploadNotRecorded = sequence == null && nextSequence == 1L &&
+                lastAcceptedWallTime == 0L && payload?.get("location_available")
+                    ?.takeIf { it.isJsonPrimitive }?.asString == "false"
+            if (response.isSuccessful && response.body()?.success == true &&
+                ((next != null && cutoff != null) || firstUploadNotRecorded)) {
+                if (next != null && cutoff != null) {
+                    nextSequence = next
+                    lastAcceptedWallTime = maxOf(lastAcceptedWallTime, cutoff)
+                }
+                // Even when the reply was lost after a successful commit, never
+                // upload the uncertain sample again with a different sequence.
+                lastSentFixNs = maxOf(lastSentFixNs, uncertainFixNs)
+                uncertainFixNs = 0L
                 reconcileSequence = false
-
                 publish("WAITING_FOR_FRESH_GPS")
 
             } else {
@@ -1158,7 +1261,8 @@ class AmbulanceGpsService : Service() {
                             location.accuracy,
 
                         lastUploadAt =
-                            System.currentTimeMillis()
+                            System.currentTimeMillis(),
+                        lastUploadElapsedMs = SystemClock.elapsedRealtime()
                     )
 
                 updateNotification(
@@ -1180,17 +1284,19 @@ class AmbulanceGpsService : Service() {
                 response.code() == 409
             ) {
 
-                // Do not guess the next sequence after
-                // a conflict or another login takeover.
-
-                publish(
-
-                    "SESSION_CONFLICT",
-
-                    "Refresh duty and recover GPS session."
-                )
-
-                stopSelf()
+                val code = runCatching {
+                    com.google.gson.JsonParser.parseString(response.errorBody()?.string() ?: "{}")
+                        .asJsonObject.getAsJsonObject("error")?.get("code")?.asString
+                }.getOrNull()
+                if (GpsReconnectPolicy.recoverableConflict(response.code(), code)) {
+                    uncertainFixNs = maxOf(uncertainFixNs, location.elapsedRealtimeNanos)
+                    reconcileSequence = true
+                    publish("WAITING_TO_RECONCILE_GPS")
+                } else {
+                    // Identity/session conflicts still stop tracking; no automatic takeover.
+                    publish("SESSION_CONFLICT", "Refresh duty and recover GPS session.")
+                    stopSelf()
+                }
 
             } else {
 
@@ -1208,6 +1314,7 @@ class AmbulanceGpsService : Service() {
 
         } catch (e: Exception) {
 
+            uncertainFixNs = maxOf(uncertainFixNs, location.elapsedRealtimeNanos)
             reconcileSequence = true
 
             publish(
@@ -1326,6 +1433,7 @@ class AmbulanceGpsService : Service() {
 
     override fun onDestroy() {
 
+        if (arrivalBoost?.session == ownerSession) arrivalBoost = null
         val finalState = mutableState.value
 
         recoveryPassword = null
@@ -1342,6 +1450,8 @@ class AmbulanceGpsService : Service() {
         callback = null
 
         latestFix = null
+        displayFilter.clear()
+        mutableDisplayLocation.value = null
 
         uploadJob?.cancel()
 

@@ -1093,25 +1093,8 @@ fun HospitalManagedRescueScreen(
         data?.textValue("connectivity") == "ONLINE" &&
         location?.flagValue("is_live") == true
 
-    val eta =
-
-        data?.textValue("eta_seconds")
-            ?.toDoubleOrNull()
-            ?.takeIf {
-
-                it.isFinite() &&
-                    it >= 0
-            }
-
-    val distance =
-
-        data?.textValue("remaining_distance_m")
-            ?.toDoubleOrNull()
-            ?.takeIf {
-
-                it.isFinite() &&
-                    it >= 0
-            }
+    val retainedRoute = com.accidentguard.ui.components.retainedRescueRoute(data)
+    val estimate = com.accidentguard.ui.components.rescueEstimate(data, retainedRoute, online)
 
     val canConfirm =
 
@@ -1123,6 +1106,81 @@ fun HospitalManagedRescueScreen(
         revision != null &&
         validSession()
 
+
+    var assistedRevision by remember(dispatchId) { mutableStateOf<Long?>(null) }
+    var assistedDriver by remember(dispatchId) { mutableStateOf<Long?>(null) }
+    var assistedAction by remember(dispatchId) { mutableStateOf<String?>(null) }
+    var assistedReason by remember(dispatchId) { mutableStateOf("") }
+    var assistedContact by remember(dispatchId) { mutableStateOf(false) }
+    val arrivalAction = when (status) {
+        "EN_ROUTE_TO_VICTIM" -> "ARRIVE_AT_VICTIM"
+        "EN_ROUTE_TO_HOSPITAL" -> "ARRIVE_AT_HOSPITAL"
+        else -> null
+    }
+
+    fun prepareAssistedArrival() {
+        val expected = revision ?: return
+        val action = arrivalAction ?: return
+        if (!current || busy || loading || !validSession()) return
+        busy = true
+        notice = null
+        scope.launch {
+            try {
+                val detail = requireFleetData(RetrofitClient.apiService.getHospitalRescueTracking(auth(), dispatchId)).asJsonObject
+                check(validSession() && detail.numberValue("dispatch_id") == dispatchId && detail.numberValue("revision") == expected) { "Rescue changed. Refresh first." }
+                check(detail.flagValue("assisted_rescue_enabled") == true) { "Assisted rescue is not enabled." }
+                assistedDriver = detail.numberValue("assisted_driver_user_id") ?: error("Driver unavailable")
+                assistedRevision = expected
+                assistedAction = action
+                assistedReason = ""
+                assistedContact = false
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notice = e.message ?: "Unable to verify current driver"; current = false; refresh() }
+            finally { busy = false }
+        }
+    }
+
+    fun submitAssistedArrival() {
+        val expected = assistedRevision ?: return
+        val driver = assistedDriver ?: return
+        val action = assistedAction ?: return
+        if (!current || busy || loading || !validSession() || revision != expected || arrivalAction != action ||
+            !assistedContact || assistedReason.trim().length !in 10..500) return
+        busy = true
+        assistedRevision = null
+        notice = null
+        scope.launch {
+            try {
+                val result = requireFleetData(RetrofitClient.apiService.confirmAssistedArrival(auth(), dispatchId,
+                    mapOf("expected_revision" to expected, "expected_driver_user_id" to driver,
+                        "action" to action, "driver_contact_confirmed" to true, "reason" to assistedReason.trim()))).asJsonObject
+                check(validSession() && result.numberValue("dispatch_id") == dispatchId &&
+                    result.numberValue("revision") == expected + 1 && result.flagValue("assisted_arrival") == true) { "Arrival outcome unconfirmed" }
+                notice = "Hospital-attested arrival recorded (not GPS verified)."
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notice = "Arrival not confirmed: ${e.message ?: "Connection unavailable"}. Refresh before retrying." }
+            finally { current = false; busy = false }
+            refresh()
+        }
+    }
+
+    if (assistedRevision != null) {
+        AlertDialog(onDismissRequest = { assistedRevision = null },
+            title = { Text("Confirm physical arrival without GPS?") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Driver #${assistedDriver}; ${if (assistedAction == "ARRIVE_AT_VICTIM") "patient location" else "receiving hospital"}. This is a hospital attestation, not GPS verification.")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = assistedContact, onCheckedChange = { assistedContact = it })
+                    Text("I contacted the assigned driver and confirmed actual arrival at the destination.")
+                }
+                OutlinedTextField(value = assistedReason, onValueChange = { if (it.length <= 500) assistedReason = it },
+                    label = { Text("Reason and confirmation details") }, modifier = Modifier.fillMaxWidth())
+            } },
+            confirmButton = { Button(enabled = current && !busy && !loading && revision == assistedRevision &&
+                arrivalAction == assistedAction && assistedContact && assistedReason.trim().length in 10..500,
+                onClick = { submitAssistedArrival() }) { Text("Record assisted arrival") } },
+            dismissButton = { TextButton(onClick = { assistedRevision = null }) { Text("Cancel") } })
+    }
 
     fun completeHandover() {
 
@@ -1453,11 +1511,6 @@ fun HospitalManagedRescueScreen(
                                 "OFFLINE"
                             )
 
-                            addProperty(
-                                "route_available",
-                                false
-                            )
-
                             objectValue("location")
                                 ?.addProperty(
                                     "is_live",
@@ -1527,47 +1580,26 @@ fun HospitalManagedRescueScreen(
 
                                 Text(
 
-                                    if (
-                                        online &&
-                                        eta != null
-                                    )
-
-                                        "${kotlin.math.ceil(eta / 60).toInt()} min"
-
-                                    else "--",
+                                    estimate.eta,
 
                                     style = MaterialTheme
                                         .typography.headlineMedium
                                 )
 
-                                Text("Estimated ETA")
+                                Text(estimate.etaLabel)
                             }
 
                             Column {
 
                                 Text(
 
-                                    if (
-                                        online &&
-                                        distance != null
-                                    )
-
-                                        String.format(
-
-                                            Locale.US,
-
-                                            "%.2f km",
-
-                                            distance / 1000.0
-                                        )
-
-                                    else "--",
+                                    estimate.distance,
 
                                     style = MaterialTheme
                                         .typography.headlineMedium
                                 )
 
-                                Text("Remaining distance")
+                                Text(estimate.distanceLabel)
                             }
                         }
 
@@ -1579,6 +1611,14 @@ fun HospitalManagedRescueScreen(
                                 .typography.bodySmall
                         )
                     }
+                }
+
+                if (arrivalAction != null && (!online || (location?.textValue("accuracy_m")?.toDoubleOrNull() ?: Double.POSITIVE_INFINITY) > 30.0)) {
+                    OutlinedButton(enabled = current && !busy && !loading && validSession(),
+                        onClick = { prepareAssistedArrival() }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Request assisted arrival")
+                    }
+                    Text("Contact the driver to confirm physical arrival. Do not delay emergency care for app confirmation.")
                 }
 
                 if (

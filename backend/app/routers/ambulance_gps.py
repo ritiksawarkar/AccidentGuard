@@ -23,6 +23,8 @@ from app.models import (
 )
 
 from app.models.ambulance import utc_now
+from app.services.gps_quality import describe_gps_quality
+from app.services.reliable_gps import remember, historical_position
 
 from app.routers.ambulance_drivers import (
     hospital_approved,
@@ -142,6 +144,7 @@ def location_data(row, now=None):
         "captured_at": row.captured_at.isoformat() + "Z",
         "received_at": row.received_at.isoformat() + "Z",
         "age_seconds": round(age, 2),
+        "gps_quality": describe_gps_quality(row, now),
         "connectivity": (
             "ONLINE"
             if age <= DISPATCH_MAX_AGE
@@ -423,9 +426,11 @@ def upload_location(
 
                 history_saved = True
 
+        remember(db, latest, now)
         db.flush()
 
         result = location_data(latest, now)
+        result["last_reliable_location"] = historical_position(db, latest, now)
 
         result["history_saved"] = history_saved
 
@@ -515,9 +520,12 @@ def get_latest_location(
             "location_available": False,
             "connectivity": "UNAVAILABLE",
             "gps_quality_ready": False,
+            "gps_quality": describe_gps_quality(None),
         })
 
-    result = location_data(latest)
+    now = utc_now()
+    result = location_data(latest, now)
+    result["last_reliable_location"] = historical_position(db, latest, now)
 
     result["location_available"] = True
 
@@ -759,9 +767,11 @@ def recover_tracking_session(
                 **values,
             ))
 
+        remember(db, latest, now)
         db.flush()
 
         result = location_data(latest, now)
+        result["last_reliable_location"] = historical_position(db, latest, now)
 
         result["recovered"] = True
         result["next_sequence_number"] = 2

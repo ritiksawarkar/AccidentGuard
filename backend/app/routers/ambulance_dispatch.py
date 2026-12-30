@@ -1,4 +1,6 @@
 import math
+import json
+import os
 
 from uuid import UUID
 from fastapi import APIRouter, Depends
@@ -38,7 +40,19 @@ from app.services.ambulance_resource_guard import (
 
 from app.utils.response import success_response, error_response
 
+from app.services.assisted_rescue_policy import (
+    enabled as assisted_enabled, valid_attestation, gps_failure_allows_assistance,
+)
+from app.models import AmbulanceLatestLocation as Latest
+
 router = APIRouter(tags=["Ambulance Dispatch"])
+
+
+class AssistedDispatchConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_driver_user_id: int = Field(gt=0, strict=True)
+    driver_contact_confirmed: bool = Field(strict=True)
+    reason: str = Field(min_length=10, max_length=500)
 
 
 class DispatchRequest(BaseModel):
@@ -47,6 +61,7 @@ class DispatchRequest(BaseModel):
 
     ambulance_id: int = Field(gt=0, strict=True)
     request_id: UUID
+    assisted: AssistedDispatchConfirmation | None = None
 
 
 def fail(db, code, message, status=409):
@@ -110,7 +125,7 @@ def valid_location(latitude, longitude):
     )
 
 
-def replay_dispatch(db, request_id, hospital_id, alert_id, ambulance_id):
+def replay_dispatch(db, request_id, hospital_id, alert_id, ambulance_id, assisted=None):
 
     existing = db.query(Dispatch).filter_by(
         request_id=request_id
@@ -129,6 +144,14 @@ def replay_dispatch(db, request_id, hospital_id, alert_id, ambulance_id):
             "REQUEST_CONFLICT",
             "Request identifier already used",
         )
+
+    first = db.query(History).filter_by(dispatch_id=existing.id, revision=1).first()
+    recorded = json.loads(first.reason) if first and first.reason else {}
+    expected = assisted.model_dump() if assisted is not None else None
+    if expected is not None:
+        expected["reason"] = expected["reason"].strip()
+    if recorded.get("assisted_dispatch") != expected or existing.replaced_dispatch_id is not None:
+        return fail(db, "REQUEST_CONFLICT", "Request identifier already used")
 
     result = dispatch_data(existing)
 
@@ -154,6 +177,9 @@ def create_dispatch(
     hid = hospital.id
     aid = body.ambulance_id
     rid = str(body.request_id)
+    assisted = body.assisted
+    if assisted is not None and not valid_attestation(assisted.reason, assisted.driver_contact_confirmed):
+        return fail(db, "ASSISTED_CONFIRMATION_REQUIRED", "Confirm driver contact and provide a reason", 422)
 
     if not hospital_approved(hid):
         return fail(
@@ -219,7 +245,7 @@ def create_dispatch(
             )
 
         replay = replay_dispatch(
-            db, rid, hid, alert_id, aid
+            db, rid, hid, alert_id, aid, assisted
         )
 
         if replay is not None:
@@ -374,12 +400,29 @@ def create_dispatch(
                 "Ambulance has an existing emergency",
             )
 
-        if not gps_ready(db, ambulance, driver):
-            return fail(
-                db,
-                "GPS_NOT_READY",
-                "Fresh authenticated ambulance GPS is required",
-            )
+        if assisted is None:
+            if not gps_ready(db, ambulance, driver):
+                return fail(db, "GPS_NOT_READY", "Fresh authenticated ambulance GPS is required")
+            audit_reason = None
+        else:
+            if (not assisted_enabled() or
+                    os.getenv("AMBULANCE_ENABLE_REGISTERED_DISPATCH", "false").lower() != "true"):
+                return fail(db, "ASSISTED_RESCUE_DISABLED", "Assisted rescue unavailable", 503)
+            if assisted.expected_driver_user_id != uid:
+                return fail(db, "ASSIGNMENT_CHANGED", "Confirm the current driver again")
+            from app.services.ambulance_readiness import evaluate_readiness
+            readiness = evaluate_readiness(db, ambulance, driver)
+            fix = db.get(Latest, aid, populate_existing=True, with_for_update=True)
+            if readiness["ready"]:
+                return fail(db, "NORMAL_DISPATCH_AVAILABLE", "Use normal GPS dispatch")
+            if ((fix is not None and fix.dispatch_id is not None) or not
+                    gps_failure_allows_assistance(readiness["reason"], fix)):
+                return fail(db, "ASSISTED_DISPATCH_NOT_ALLOWED", "Resolve GPS identity or resource conflict")
+            confirmation = assisted.model_dump()
+            confirmation["reason"] = confirmation["reason"].strip()
+            audit_reason = json.dumps({"assisted_dispatch": confirmation,
+                                       "gps_failure": readiness["reason"],
+                                       "verification": "HOSPITAL_RECORDED_DRIVER_CONTACT"})
 
         now = utc_now().replace(microsecond=0)
 
@@ -421,6 +464,7 @@ def create_dispatch(
             actor_type="HOSPITAL",
             actor_hospital_id=hid,
             revision=1,
+            reason=audit_reason,
         ))
 
         alert.status = "DISPATCHED"
@@ -460,7 +504,7 @@ def create_dispatch(
         db.rollback()
 
         replay = replay_dispatch(
-            db, rid, hid, alert_id, aid
+            db, rid, hid, alert_id, aid, assisted
         )
 
         if replay is not None:

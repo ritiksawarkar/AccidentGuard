@@ -1,6 +1,7 @@
-﻿from dataclasses import dataclass
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 import math
+from app.services.navigation_guidance import valid_steps
 
 from app.services.road_routing import (
     Point,
@@ -292,8 +293,10 @@ async def calculate_route(
 
         "geometry": plan["geometry"]["coordinates"],
 
-        # Current adapter does not request instructions.
-        "navigation_steps": None,
+        "navigation_steps": valid_steps(
+            [{"steps": raw.get("navigation_steps")}],
+            len(plan["geometry"]["coordinates"]),
+        ),
 
         "origin_gps_sequence": str(
             request.gps_sequence

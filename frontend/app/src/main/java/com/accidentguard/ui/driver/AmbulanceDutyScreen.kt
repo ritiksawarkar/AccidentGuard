@@ -116,7 +116,10 @@ private fun hospitalLabel(
 
 @Composable
 fun AmbulanceDutyScreen(
-    navController: NavController
+    navController: NavController,
+    onPersonalMode: (() -> Unit)? = null,
+    autoResume: Boolean = false,
+    onAutoResume: () -> Unit = {}
 ) {
 
     val context = LocalContext.current
@@ -492,6 +495,21 @@ fun AmbulanceDutyScreen(
         loaded = false
     }
 
+    var initialRescueOpened by rememberSaveable(session) { mutableStateOf(false) }
+    LaunchedEffect(rescue, loaded, session, autoResume) {
+        val row = rescue ?: return@LaunchedEffect
+        val id = row.numberValue("id") ?: row.numberValue("dispatch_id") ?: return@LaunchedEffect
+        if (autoResume && !initialRescueOpened && loaded && validSession() && id > 0 &&
+            transfer == null && awaiting == null && row.textValue("status") in setOf(
+                "ASSIGNED", "EN_ROUTE_TO_VICTIM", "ARRIVED_AT_VICTIM", "PATIENT_PICKED_UP",
+                "EN_ROUTE_TO_HOSPITAL", "ARRIVED_AT_HOSPITAL", "HANDOVER_PENDING", "ASSISTANCE_REQUIRED"
+            )) {
+            initialRescueOpened = true
+            onAutoResume()
+            navController.navigate(Screen.DriverRescue.createRoute(id)) { launchSingleTop = true }
+        }
+    }
+
     LaunchedEffect(rescue, awaiting, session) {
         val row = rescue ?: return@LaunchedEffect
         val next = row.numberValue("id") ?: return@LaunchedEffect
@@ -551,12 +569,12 @@ fun AmbulanceDutyScreen(
 
             UserTopBar(
 
-                title = "Ambulance Duty",
+                title = "Driver Dashboard",
 
                 subtitle = "Hospital driver services",
 
                 onBackClick = {
-                    navController.popBackStack()
+                    if (onPersonalMode != null) onPersonalMode() else navController.popBackStack()
                 }
             )
         }
@@ -575,6 +593,13 @@ fun AmbulanceDutyScreen(
                 Arrangement.spacedBy(14.dp)
         ) {
 
+            if (onPersonalMode != null) {
+                item {
+                    OutlinedButton(onClick = onPersonalMode, modifier = Modifier.fillMaxWidth()) {
+                        Text("Switch to Personal User Mode")
+                    }
+                }
+            }
             item {
 
                 Row(

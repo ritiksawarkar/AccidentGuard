@@ -37,7 +37,8 @@ import kotlinx.coroutines.delay
 @Composable
 fun DashboardScreen(
     navController: NavController,
-    viewModel: DashboardViewModel
+    viewModel: DashboardViewModel,
+    onOpenDriverMode: (() -> Unit)? = null
 ) {
     val colors = LocalUserColors.current
     val state by viewModel.uiState.collectAsState()
@@ -137,6 +138,11 @@ fun DashboardScreen(
                         .padding(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
+                    onOpenDriverMode?.let { open ->
+                        Button(onClick = open, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                            Text("Ambulance Driver Workspace")
+                        }
+                    }
                     if (state.isLoading && !hasVehicle) {
                         TelemetrySkeletonCard(heightDp = 92)
                     } else {

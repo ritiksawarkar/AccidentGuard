@@ -33,11 +33,27 @@ class LocationService : Service() {
         internal val tracking = tracker.state
         internal var appVisible = false
 
+        private var foregroundStarting = false
+
+        private fun requestStop(context: Context) {
+            if (foregroundStarting) {
+                android.util.Log.d(
+                    "LocationService",
+                    "Stop deferred until foreground initialization"
+                )
+                return
+            }
+
+            context.stopService(
+                Intent(context, LocationService::class.java)
+            )
+        }
+
         internal fun endSession(context: Context) {
             val paused = preferences(context).getBoolean(PAUSED, false)
             tracker.reset(access(context), if (paused) Registration.PAUSED else Registration.IDLE,
                 SystemClock.elapsedRealtimeNanos())
-            context.stopService(Intent(context, LocationService::class.java))
+            requestStop(context)
         }
 
         private fun preferences(context: Context) =
@@ -65,7 +81,7 @@ class LocationService : Service() {
             if (previous.access != requirements || restart || paused && previous.registration != Registration.PAUSED) {
                 tracker.reset(requirements, if (paused) Registration.PAUSED else Registration.IDLE,
                     if (running) SystemClock.elapsedRealtimeNanos() else 0L)
-                if (running) context.stopService(Intent(context, LocationService::class.java))
+                if (running) requestStop(context)
             }
             if (paused || !requirements.ready) return
             tracker.expire(SystemClock.elapsedRealtimeNanos())
@@ -75,13 +91,16 @@ class LocationService : Service() {
             val id = tracker.begin(requirements, resume) ?: return
             val request = Intent(context, LocationService::class.java).putExtra(REQUEST_ID, id)
             try {
+                foregroundStarting = true
                 val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(request)
                 } else context.startService(request)
                 if (started == null) {
+                    foregroundStarting = false
                     tracker.reset(requirements, Registration.FAILED, 0)
                 }
             } catch (_: RuntimeException) {
+                foregroundStarting = false
                 // Includes revoked permission and foreground start restrictions.
                 tracker.reset(access(context), Registration.FAILED, 0)
             }
@@ -90,7 +109,7 @@ class LocationService : Service() {
         internal fun pause(context: Context) {
             preferences(context).edit().putBoolean(PAUSED, true).apply()
             tracker.reset(access(context), Registration.PAUSED, SystemClock.elapsedRealtimeNanos())
-            context.stopService(Intent(context, LocationService::class.java))
+            requestStop(context)
         }
     }
 
@@ -103,6 +122,27 @@ class LocationService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "Location Tracking", NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+            val message = if (callback != null)
+                "Listening for phone location updates"
+            else "Starting phone location..."
+            startForeground(NOTIFICATION_ID, notification(message))
+            foregroundStarting = false
+        } catch (error: RuntimeException) {
+            foregroundStarting = false
+            android.util.Log.e("LocationService", "Foreground startup failed", error)
+            tracker.reset(access(this), Registration.FAILED, SystemClock.elapsedRealtimeNanos())
+            detach()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         val requirements = access(this)
         val paused = preferences(this).getBoolean(PAUSED, false)
         // Android can restart a sticky safety service without an intent after process death.
@@ -118,7 +158,10 @@ class LocationService : Service() {
             tracker.begin(requirements, retry = false) ?: tracker.generation
         } else intent?.getLongExtra(REQUEST_ID, -1L) ?: -1L
         if (id != tracker.generation) {
-            if (callback == null) stopSelf(startId)
+            if (callback == null) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
         if (callback != null && owner == id) return START_STICKY
@@ -130,12 +173,6 @@ class LocationService : Service() {
             return START_NOT_STICKY
         }
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                getSystemService(NotificationManager::class.java)?.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, "Location Tracking", NotificationManager.IMPORTANCE_LOW)
-                )
-            }
-            startForeground(NOTIFICATION_ID, notification("Starting phone location…"))
             register(id)
         } catch (_: RuntimeException) {
             fail(id)

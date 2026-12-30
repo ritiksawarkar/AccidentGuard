@@ -53,6 +53,7 @@ fun RegisteredDispatchScreen(
     }
 
     val scope = rememberCoroutineScope()
+    val server = remember { tokens.getServerUrl() }
 
     val alertId = emergency?.backendAlertId
 
@@ -71,6 +72,11 @@ fun RegisteredDispatchScreen(
     var attempted by rememberSaveable(alertId) {
         mutableStateOf(false)
     }
+
+    var assistedMode by rememberSaveable(alertId) { mutableStateOf(false) }
+    var assistedReason by rememberSaveable(alertId) { mutableStateOf("") }
+    var contactConfirmed by rememberSaveable(alertId) { mutableStateOf(false) }
+    var confirmedDriverId by rememberSaveable(alertId) { mutableStateOf<Long?>(null) }
 
     var loading by remember {
         mutableStateOf(true)
@@ -101,7 +107,7 @@ fun RegisteredDispatchScreen(
 
         tokens.isHospital() &&
         tokens.isLoggedIn() &&
-        tokens.loginInstance() == session
+        tokens.loginInstance() == session && tokens.getServerUrl() == server
 
 
     fun authorization(): String {
@@ -120,7 +126,8 @@ fun RegisteredDispatchScreen(
     ): Boolean =
 
         ambulance.isActive &&
-        ambulance.driverAssigned && ambulance.dispatchReady && ambulance.driverUserId != null &&
+        ambulance.driverAssigned && ambulance.driverUserId != null &&
+        (if (assistedMode) !ambulance.dispatchReady else ambulance.dispatchReady) &&
         ambulance.fleetStatus == "OPERATIONAL"
 
 
@@ -188,6 +195,7 @@ fun RegisteredDispatchScreen(
 
         if (busy || !validSession()) return
 
+        if (assistedMode && (!contactConfirmed || assistedReason.trim().length !in 10..500 || confirmedDriverId == null)) return
         busy = true
 
         attempted = true
@@ -198,7 +206,19 @@ fun RegisteredDispatchScreen(
 
             try {
 
-                val response = RetrofitClient.apiService
+                val response = if (assistedMode) {
+                    RetrofitClient.apiService.dispatchAssistedAmbulance(
+                        authorization(), incidentAlertId, mapOf(
+                            "ambulance_id" to ambulanceId,
+                            "request_id" to requestId,
+                            "assisted" to mapOf(
+                                "expected_driver_user_id" to requireNotNull(confirmedDriverId),
+                                "driver_contact_confirmed" to contactConfirmed,
+                                "reason" to assistedReason.trim()
+                            )
+                        )
+                    )
+                } else RetrofitClient.apiService
                     .dispatchRegisteredAmbulance(
 
                         authorization(),
@@ -608,6 +628,23 @@ fun RegisteredDispatchScreen(
             }
 
 
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = assistedMode, enabled = !busy && !attempted && !uncertain,
+                        onCheckedChange = {
+                            assistedMode = it
+                            selectedId = null
+                            confirmedDriverId = null
+                            assistedReason = ""
+                            contactConfirmed = false
+                            requestId = UUID.randomUUID().toString()
+                            error = null
+                        })
+                    Text("GPS unavailable? Request assisted dispatch")
+                }
+                if (assistedMode) Text("Contact the assigned driver first. The server still checks duty, availability and GPS failure eligibility. Not all listed ambulances qualify.")
+            }
+
             items(
                 fleet,
                 key = { it.id }
@@ -662,6 +699,9 @@ fun RegisteredDispatchScreen(
                             onClick = {
 
                                 selectedId = ambulance.id
+                                confirmedDriverId = ambulance.driverUserId
+                                contactConfirmed = false
+                                assistedReason = ""
 
                                 requestId = UUID.randomUUID()
                                     .toString()
@@ -730,7 +770,7 @@ fun RegisteredDispatchScreen(
                                         "Server reported ready"
 
                                     else ->
-                                        "Readiness verification required"
+                                        "Assisted eligibility checked by server"
                                 },
 
                                 color = if (candidate(ambulance))
@@ -766,11 +806,14 @@ fun RegisteredDispatchScreen(
 
                     onClick = {
 
+                        confirmedDriverId = selected?.driverUserId
+                        contactConfirmed = false
+                        assistedReason = ""
                         showConfirm = true
                     }
                 ) {
 
-                    Text("Confirm Ambulance Dispatch")
+                    Text(if (assistedMode) "Request Assisted Dispatch" else "Confirm Ambulance Dispatch")
                 }
             }
         }
@@ -788,7 +831,7 @@ fun RegisteredDispatchScreen(
 
             title = {
 
-                Text("Dispatch registered ambulance?")
+                Text(if (assistedMode) "Confirm assisted dispatch?" else "Dispatch registered ambulance?")
             },
 
             text = {
@@ -810,10 +853,15 @@ fun RegisteredDispatchScreen(
                         selected.displayName.orEmpty()
                     )
 
-                    Text(
-
-                        "The server will reserve this ambulance and its assigned driver only if all readiness checks pass."
-                    )
+                    if (assistedMode) {
+                        Text("Driver: ${selected.driverName ?: "#${confirmedDriverId}"}")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = contactConfirmed, onCheckedChange = { contactConfirmed = it })
+                            Text("I contacted the assigned driver and confirmed availability and the incident location.")
+                        }
+                        OutlinedTextField(value = assistedReason, onValueChange = { if (it.length <= 500) assistedReason = it },
+                            label = { Text("Reason and contact details (10-500 characters)") }, modifier = Modifier.fillMaxWidth())
+                    } else Text("The server will reserve this ambulance and its assigned driver only if all readiness checks pass.")
                 }
             },
 
@@ -821,7 +869,7 @@ fun RegisteredDispatchScreen(
 
                 Button(
 
-                    enabled = !busy,
+                    enabled = !busy && (!assistedMode || (contactConfirmed && assistedReason.trim().length in 10..500 && confirmedDriverId != null)),
 
                     onClick = {
 

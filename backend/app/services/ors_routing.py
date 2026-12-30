@@ -8,6 +8,7 @@ import httpx
 from pydantic import SecretStr
 
 from app.services.road_routing import RoadRouter, Unavailable, read_json, validated_plan
+from app.services.navigation_guidance import valid_steps
 
 
 def retry_delay(header):
@@ -68,8 +69,11 @@ def parse_ors(payload, source, destination):
         if feature["type"] != "Feature":
             raise Unavailable("invalid_response")
         summary = feature["properties"]["summary"]
-        return validated_plan(feature["geometry"], summary["distance"], summary["duration"],
+        plan = validated_plan(feature["geometry"], summary["distance"], summary["duration"],
                               source, destination)
+        plan["navigation_steps"] = valid_steps(feature["properties"].get("segments"),
+                                               len(plan["geometry"]["coordinates"]))
+        return plan
     except (KeyError, IndexError, TypeError, OverflowError):
         raise Unavailable("invalid_response") from None
 
@@ -108,7 +112,7 @@ class OrsRouter(RoadRouter):
         body = {
             "coordinates": [[p.longitude, p.latitude] for p in (source, destination)],
             "preference": self.preference, "units": "m", "geometry": True,
-            "instructions": False, "elevation": False, "geometry_simplify": False,
+            "instructions": True, "elevation": False, "geometry_simplify": False,
         }
         headers = {"Authorization": value, "Content-Type": "application/json",
                    "Accept": "application/geo+json", "Accept-Encoding": "identity"}

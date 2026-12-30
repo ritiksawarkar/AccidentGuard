@@ -346,6 +346,10 @@ def hospital_tracking(
         return not_found()
 
     snapshot = tracking_snapshot(db, dispatch, dispatch_id)
+    from app.services.assisted_rescue_policy import enabled as assisted_enabled
+    snapshot["assisted_rescue_enabled"] = assisted_enabled() and hospital.id == dispatch.hospital_id
+    if snapshot["assisted_rescue_enabled"]:
+        snapshot["assisted_driver_user_id"] = dispatch.driver_user_id
     return protected_response(snapshot)
 
 
@@ -637,6 +641,45 @@ def driver_rescue_action(
 from app.services.ambulance_lifecycle_store import (
     confirm_handover,
 )
+
+
+class AssistedArrivalConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["ARRIVE_AT_VICTIM", "ARRIVE_AT_HOSPITAL"]
+    expected_revision: int = Field(strict=True, ge=1, le=2147483647)
+    expected_driver_user_id: int = Field(strict=True, gt=0)
+    driver_contact_confirmed: bool = Field(strict=True)
+    reason: str = Field(min_length=10, max_length=500)
+
+
+@router.post("/api/hospitals/dispatches/{dispatch_id}/confirm-assisted-arrival")
+def hospital_assisted_arrival(
+    dispatch_id: int,
+    body: AssistedArrivalConfirmation,
+    hospital: Hospital = Depends(get_current_hospital),
+    db: Session = Depends(get_db),
+):
+    hospital_id = hospital.id
+    # Reject unrelated hospitals before exposing any state or GPS errors.
+    if not db.query(Dispatch.id).filter_by(id=dispatch_id, hospital_id=hospital_id).first():
+        db.rollback()
+        return not_found()
+    db.rollback()
+    try:
+        result = apply_driver_action(
+            db, dispatch_id, body.expected_driver_user_id, body.action,
+            body.expected_revision, assisted_hospital_id=hospital_id,
+            assisted_reason=body.reason, driver_contact_confirmed=body.driver_contact_confirmed,
+        )
+    except LifecycleError as exc:
+        code = str(exc)
+        if code in {"RESCUE_UNAVAILABLE", "DRIVER_NOT_AUTHORIZED", "RESERVATION_UNAVAILABLE"}:
+            return not_found()
+        return error_response(code=code, message=code.replace("_", " ").capitalize(), status_code=409)
+    except SQLAlchemyError:
+        db.rollback()
+        return error_response(code="DATABASE_UNAVAILABLE", message="Refresh rescue before retrying", status_code=503)
+    return protected_response(result)
 
 
 class HospitalHandoverConfirmation(BaseModel):

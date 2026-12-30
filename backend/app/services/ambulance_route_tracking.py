@@ -9,6 +9,7 @@ from app.models import (
 )
 
 from app.models.ambulance import utc_now
+from app.services.navigation_guidance import next_instruction
 
 from app.services.ambulance_progress import (
     calculate_progress,
@@ -58,10 +59,19 @@ def unavailable(reason, leg=None):
         "route": None,
 
         "eta_seconds": None,
+        "planned_duration_seconds": None,
+        "planned_distance_m": None,
+        "planned_estimate_type": None,
+        "display_eta_seconds": None,
+        "display_eta_type": "UNAVAILABLE",
+        "display_eta_at": None,
 
         "remaining_distance_m": None,
 
         "progress_percent": None,
+        "display_remaining_distance_m": None,
+        "navigation_instruction": None,
+        "navigation_position": None,
     }
 
 
@@ -164,11 +174,21 @@ def route_snapshot(
 
         "navigation_leg": leg,
 
+        "planned_duration_seconds": route.duration_seconds,
+        "planned_distance_m": route.distance_m,
+        "planned_estimate_type": "PLANNED_NOT_LIVE",
+        "display_eta_seconds": route.duration_seconds,
+        "display_eta_type": "PLANNED_NOT_LIVE",
+        "display_eta_at": utc_string(route.created_at),
+
         "eta_seconds": None,
 
         "remaining_distance_m": None,
 
         "progress_percent": None,
+        "display_remaining_distance_m": None,
+        "navigation_instruction": None,
+        "navigation_position": None,
 
         "route": {
 
@@ -330,19 +350,35 @@ def route_snapshot(
     if not progress.reliable:
 
         result["route_status"] = "POSITION_UNCERTAIN"
-
+        if progress.approximate:
+            result["route_status"] = "APPROXIMATE_POSITION"
+            result["display_eta_seconds"] = round(route.duration_seconds * progress.remaining_m / route.distance_m)
+            result["display_eta_type"] = "APPROXIMATE"
+            result["display_eta_at"] = utc_string(latest.captured_at)
+            result["display_remaining_distance_m"] = progress.remaining_m
         return result
 
     result["eta_seconds"] = (
         progress.remaining_eta_seconds
     )
+    result["display_eta_seconds"] = result["eta_seconds"]
+    result["display_eta_type"] = "LIVE_ESTIMATED"
+    result["display_eta_at"] = utc_string(latest.captured_at)
 
     result["remaining_distance_m"] = (
         progress.remaining_m
     )
 
-    result["progress_percent"] = (
-        progress.progress_percent
+    result["progress_percent"] = progress.progress_percent
+    result["display_remaining_distance_m"] = progress.remaining_m
+    result["navigation_position"] = {
+        "latitude": progress.projected_latitude,
+        "longitude": progress.projected_longitude,
+        "segment_index": progress.segment_index,
+        "source": "ROUTE_MATCHED_ESTIMATE",
+    }
+    result["navigation_instruction"] = next_instruction(
+        route.geometry, route.navigation_steps, progress.travelled_m, route.distance_m
     )
 
     return result

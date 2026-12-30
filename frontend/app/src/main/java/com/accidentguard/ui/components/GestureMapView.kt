@@ -15,6 +15,7 @@ import org.osmdroid.views.MapView
 
 internal class GestureMapView(context: Context) : MapView(context) {
     val camera = MapCameraPolicy()
+    var onExplore: (() -> Unit)? = null
 
     init {
         setTileSource(TileSourceFactory.MAPNIK)
@@ -29,6 +30,7 @@ internal class GestureMapView(context: Context) : MapView(context) {
             // AndroidViewHolder forwards this to Compose before a scroll parent takes MOVE.
             parent?.requestDisallowInterceptTouchEvent(true)
             camera.exploring = true
+            onExplore?.invoke()
         }
         // MapView implements gestures in dispatchTouchEvent, not onTouchEvent.
         val handled = super.dispatchTouchEvent(event)

@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 
 import com.google.gson.JsonObject
+import com.accidentguard.data.service.NavigationDisplayFix
 
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.overlay.Marker
@@ -80,11 +81,65 @@ internal fun freshRescueFix(snapshot: JsonObject?): Boolean {
 }
 
 @Composable
+internal fun retainedRescueRoute(snapshot: JsonObject?): JsonObject? {
+    val data = snapshot ?: return null
+
+    val route = data.child("route") ?: return null
+
+    if (data.get("route_available")?.asString != "true")
+        return null
+
+    val leg = data.get("navigation_leg")?.asString
+    val routeLeg = route.get("leg")?.asString
+
+    if (routeLeg != null && leg != routeLeg)
+        return null
+
+    val expiry = route.get("expires_at")
+        ?.takeIf { it.isJsonPrimitive }?.asString
+
+    val serverMs = data.get("snapshot_ms")
+        ?.takeIf { it.isJsonPrimitive }
+        ?.asString?.toLongOrNull()
+
+    val expiryMs = runCatching {
+        java.time.Instant.parse(expiry).toEpochMilli()
+    }.getOrNull()
+
+    if (expiryMs == null || serverMs == null) {
+        val fresh = freshRescueFix(data)
+        return route.takeIf {
+            fresh &&
+            data.get("connectivity")?.asString == "ONLINE" &&
+            data.child("location")?.get("is_live")?.asString == "true" &&
+            data.get("route_status")?.asString == "AVAILABLE"
+        }
+    }
+
+    var valid by remember(expiryMs, serverMs) {
+        mutableStateOf(expiryMs > serverMs)
+    }
+
+    LaunchedEffect(expiryMs, serverMs) {
+        if (valid) {
+            kotlinx.coroutines.delay(
+                (expiryMs - serverMs).coerceAtLeast(1L)
+            )
+            valid = false
+        }
+    }
+
+    return route.takeIf { valid }
+}
+
+@Composable
 fun LiveRescueMap(
 
     snapshot: JsonObject,
 
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    drivingMode: Boolean = false,
+    localDisplayFix: NavigationDisplayFix? = null
 ) {
 
     val mapView = rememberGestureMapView()
@@ -92,13 +147,10 @@ fun LiveRescueMap(
     val location = snapshot.child("location")
 
     val fresh = freshRescueFix(snapshot)
-    val route = snapshot.child("route")?.takeIf {
-        fresh && snapshot.get("route_status")?.asString == "AVAILABLE" &&
-            snapshot.get("route_available")?.asBoolean == true
-    }
+    val route = retainedRescueRoute(snapshot)
     val destination = route?.child("destination")
 
-    val ambulancePoint = validPoint(
+    val rawAmbulancePoint = validPoint(
 
         location?.coordinate("latitude"),
 
@@ -177,7 +229,24 @@ fun LiveRescueMap(
                 ?.takeIf { it.isJsonPrimitive }
                 ?.asString == "true"
 
-    val routeAvailable = route != null && live
+    val matched = snapshot.child("navigation_position")
+    val goodPosition = live && snapshot.get("display_eta_type")?.takeIf { it.isJsonPrimitive }?.asString == "LIVE_ESTIMATED" && route != null
+    val matchedPoint = if (drivingMode && goodPosition)
+        validPoint(matched?.coordinate("latitude"), matched?.coordinate("longitude")) else null
+    val localPoint = if (drivingMode && matchedPoint == null)
+        validPoint(localDisplayFix?.latitude, localDisplayFix?.longitude) else null
+    val usingLocal = localPoint != null
+    val ambulancePoint = matchedPoint ?: localPoint ?: rawAmbulancePoint
+    val markerLabel = when {
+        usingLocal -> "${if (localDisplayFix?.qualityStable == true) "Filtered" else "Approximate"} phone GPS · ${localDisplayFix?.rawAccuracyM?.toInt()} m accuracy"
+        live && matchedPoint != null -> "Estimated road position"
+        live -> "Live ambulance GPS"
+        else -> "Last known location"
+    }
+    val speed = location?.coordinate("speed_mps")?.takeIf { it >= 0 } ?: 0.0
+    val heading = location?.coordinate("bearing_deg")?.takeIf { it >= 0 && it < 360 && speed >= 3 && matchedPoint != null }
+    val nextTurn = snapshot.child("navigation_instruction")?.coordinate("distance_m")
+    val routeAvailable = route != null
 
     val routeStatus =
         snapshot.get("route_status")
@@ -204,6 +273,11 @@ fun LiveRescueMap(
         mutableStateOf(true)
     }
 
+    DisposableEffect(mapView) {
+        mapView.onExplore = { follow = false }
+        onDispose { mapView.onExplore = null }
+    }
+
     fun markerIcon(
         color: Int
     ) = GradientDrawable().apply {
@@ -223,10 +297,18 @@ fun LiveRescueMap(
     DisposableEffect(
         mapView,
         road,
-        routeAvailable
+        routeAvailable,
+        drivingMode,
+        goodPosition,
+        matched,
+        ambulancePoint
     ) {
 
-        val overlay = if (
+        val segment = matched?.coordinate("segment_index")?.toInt()
+        val split = drivingMode && goodPosition && segment != null &&
+            segment in 0 until (road.size - 1) && matchedPoint != null
+        val overlays = mutableListOf<Polyline>()
+        if (
             routeAvailable &&
             road.size >= 2
         ) {
@@ -236,7 +318,7 @@ fun LiveRescueMap(
                 setPoints(road)
 
                 outlinePaint.color =
-                    AndroidColor.parseColor("#1976D2")
+                    AndroidColor.parseColor(if (split) "#94A3B8" else "#1976D2")
 
                 outlinePaint.strokeWidth =
                     10f
@@ -244,18 +326,22 @@ fun LiveRescueMap(
             }.also {
 
                 mapView.overlays.add(0, it)
+                overlays.add(it)
             }
 
-        } else null
+        }
+        if (split && segment != null && ambulancePoint != null) {
+            Polyline().apply {
+                setPoints(listOf(ambulancePoint) + road.drop(segment + 1))
+                outlinePaint.color = AndroidColor.parseColor("#1976D2")
+                outlinePaint.strokeWidth = 10f
+            }.also { mapView.overlays.add(1, it); overlays.add(it) }
+        }
 
         mapView.invalidate()
 
         onDispose {
-
-            overlay?.let {
-
-                mapView.overlays.remove(it)
-            }
+            overlays.forEach { mapView.overlays.remove(it) }
 
             mapView.invalidate()
         }
@@ -266,7 +352,10 @@ fun LiveRescueMap(
         ambulancePoint,
         destinationPoint,
         live,
-        leg
+        leg,
+        heading,
+        drivingMode,
+        markerLabel
     ) {
 
         val markers = mutableListOf<Marker>()
@@ -277,18 +366,24 @@ fun LiveRescueMap(
 
                 position = point
 
-                title = if (live)
-                    "Ambulance live location"
-                else
-                    "Ambulance last known location"
+                title = markerLabel
 
-                icon = markerIcon(
-
-                    if (live)
-                        AndroidColor.parseColor("#1976D2")
-                    else
-                        AndroidColor.GRAY
-                )
+                icon = if (drivingMode && heading != null) {
+                    val bitmap = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(bitmap)
+                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                    val arrow = android.graphics.Path().apply {
+                        moveTo(32f, 4f); lineTo(56f, 57f); lineTo(32f, 45f); lineTo(8f, 57f); close()
+                    }
+                    paint.color = AndroidColor.parseColor("#1976D2")
+                    canvas.drawPath(arrow, paint)
+                    paint.style = android.graphics.Paint.Style.STROKE
+                    paint.strokeWidth = 4f
+                    paint.color = AndroidColor.WHITE
+                    canvas.drawPath(arrow, paint)
+                    android.graphics.drawable.BitmapDrawable(mapView.resources, bitmap)
+                } else markerIcon(if (usingLocal) AndroidColor.parseColor("#D97706") else if (live) AndroidColor.parseColor("#1976D2") else AndroidColor.GRAY)
+                if (drivingMode && heading != null) rotation = heading.toFloat()
 
                 setAnchor(
                     Marker.ANCHOR_CENTER,
@@ -347,25 +442,28 @@ fun LiveRescueMap(
         }
     }
 
-    LaunchedEffect(
-        ambulancePoint,
-        follow,
-        routeVersion
-    ) {
-
-        val center =
-            ambulancePoint ?: destinationPoint
-
-        if (center != null && follow) {
-
+    LaunchedEffect(ambulancePoint, destinationPoint, follow, routeVersion, heading, speed, nextTurn, drivingMode) {
+        val center = ambulancePoint ?: destinationPoint
+        if (center != null && follow && !mapView.camera.exploring) {
             if (!initialized) {
-
                 mapView.controller.setZoom(17.0)
-
+                mapView.controller.setCenter(center)
                 initialized = true
+            } else {
+                mapView.controller.animateTo(center)
             }
-
-            mapView.controller.setCenter(center)
+            if (drivingMode && matchedPoint != null) {
+                val zoom = when {
+                    nextTurn != null && nextTurn in 0.0..150.0 && speed < 18 -> 19.0
+                    speed >= 22 -> 15.5
+                    speed >= 10 -> 17.0
+                    speed >= 3 -> 18.0
+                    else -> 17.0
+                }
+                if (kotlin.math.abs(mapView.zoomLevelDouble - zoom) >= 0.5)
+                    mapView.controller.setZoom(zoom)
+                if (heading != null) mapView.setMapOrientation(-heading.toFloat())
+            }
         }
     }
 
@@ -403,11 +501,7 @@ fun LiveRescueMap(
                     ambulancePoint == null ->
                         "Ambulance GPS unavailable"
 
-                    live ->
-                        "Live ambulance GPS"
-
-                    else ->
-                        "Last known location"
+                    else -> markerLabel
                 },
 
                 color = Color.Black,
@@ -422,7 +516,9 @@ fun LiveRescueMap(
                     road.isNotEmpty()
                 ) {
 
-                    "Server road route"
+                    if (live && routeStatus == "AVAILABLE") "Server road route"
+                    else if (usingLocal) "Cached route · phone GPS estimate only"
+                    else "Planned route - GPS uncertain"
 
                 } else {
 
@@ -444,6 +540,8 @@ fun LiveRescueMap(
             onClick = {
 
                 follow = !follow
+                mapView.camera.exploring = !follow
+                if (!follow) mapView.setMapOrientation(0f)
             }
         ) {
 

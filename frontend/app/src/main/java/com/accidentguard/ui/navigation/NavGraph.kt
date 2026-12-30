@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -422,7 +423,45 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
         // ---------------------------------------------------------
 
         composable(Screen.Dashboard.route) {
-            DashboardScreen(navController, viewModel())
+            val login = tokenManager.loginInstance()
+            val server = tokenManager.getServerUrl()
+            var personal by rememberSaveable(login, server) { mutableStateOf(false) }
+            var authorizationChecked by remember(login, server) { mutableStateOf(false) }
+            var resumedRescue by rememberSaveable(login, server) { mutableStateOf(false) }
+            var authorized by remember(login, server) { mutableStateOf(false) }
+            var pending by remember(login, server) { mutableStateOf(false) }
+            LaunchedEffect(login, server) {
+                try {
+                    val membership = kotlinx.coroutines.withTimeoutOrNull(4500L) {
+                        com.accidentguard.hospitalmodule.ui.screens.requireFleetData(
+                            com.accidentguard.data.api.RetrofitClient.apiService.getDriverMemberships(
+                                "Bearer ${tokenManager.getAuthToken()}"
+                            )
+                        )
+                    }
+                    if (membership != null && tokenManager.isLoggedIn() && !tokenManager.isHospital() &&
+                        tokenManager.loginInstance() == login && tokenManager.getServerUrl() == server) {
+                        val rows = com.accidentguard.ui.driver.driverRecords(membership, "memberships", "items")
+                        authorized = rows.any { it.get("driver_authorized")?.takeIf { v -> v.isJsonPrimitive }?.asString == "true" }
+                        pending = rows.any { it.get("status")?.takeIf { v -> v.isJsonPrimitive }?.asString == "PENDING" }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { /* No role elevation when authorization cannot be checked. */ }
+                finally { authorizationChecked = true }
+            }
+            if (!authorizationChecked) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            } else if (authorized && !personal) {
+                AmbulanceDutyScreen(navController, onPersonalMode = { personal = true },
+                    autoResume = !resumedRescue, onAutoResume = { resumedRescue = true })
+            } else {
+                val openDriver: (() -> Unit)? = when {
+                    authorized -> { { personal = false } }
+                    pending -> { { navController.navigate(Screen.AmbulanceDuty.route) } }
+                    else -> null
+                }
+                DashboardScreen(navController, viewModel(), onOpenDriverMode = openDriver)
+            }
         }
 
         composable(Screen.HospitalDashboard.route) {

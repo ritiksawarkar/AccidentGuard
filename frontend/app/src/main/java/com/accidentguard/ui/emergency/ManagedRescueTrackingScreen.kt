@@ -502,19 +502,8 @@ fun ManagedRescueTrackingScreen(
 
         location?.flagValue("is_live") == true
 
-    val eta =
-        data?.textValue("eta_seconds")
-            ?.toDoubleOrNull()
-            ?.takeIf {
-                it.isFinite() && it >= 0
-            }
-
-    val remaining =
-        data?.textValue("remaining_distance_m")
-            ?.toDoubleOrNull()
-            ?.takeIf {
-                it.isFinite() && it >= 0
-            }
+    val retainedRoute = com.accidentguard.ui.components.retainedRescueRoute(data)
+    val estimate = com.accidentguard.ui.components.rescueEstimate(data, retainedRoute, online)
 
     val activeRescueId =
         data?.numberValue("dispatch_id")
@@ -727,11 +716,6 @@ fun ManagedRescueTrackingScreen(
                                 "OFFLINE"
                             )
 
-                            addProperty(
-                                "route_available",
-                                false
-                            )
-
                             objectValue("location")
                                 ?.addProperty(
                                     "is_live",
@@ -793,44 +777,26 @@ fun ManagedRescueTrackingScreen(
 
                                 Text(
 
-                                    if (online && eta != null)
-
-                                        "${kotlin.math.ceil(eta / 60).toInt()} min"
-
-                                    else "--",
+                                    estimate.eta,
 
                                     style = MaterialTheme
                                         .typography.headlineMedium
                                 )
 
-                                Text("Estimated ETA")
+                                Text(estimate.etaLabel)
                             }
 
                             Column {
 
                                 Text(
 
-                                    if (
-                                        online &&
-                                        remaining != null
-                                    )
-
-                                        String.format(
-
-                                            Locale.US,
-
-                                            "%.2f km",
-
-                                            remaining / 1000.0
-                                        )
-
-                                    else "--",
+                                    estimate.distance,
 
                                     style = MaterialTheme
                                         .typography.headlineMedium
                                 )
 
-                                Text("Remaining distance")
+                                Text(estimate.distanceLabel)
                             }
                         }
 
