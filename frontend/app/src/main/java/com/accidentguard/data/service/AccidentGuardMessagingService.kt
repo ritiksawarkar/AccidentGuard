@@ -40,10 +40,26 @@ class AccidentGuardMessagingService : FirebaseMessagingService() {
                     if (session.status in closedCalls) {
                         CallRuntime.terminal(id, outcome(session.status, session.outcome))
                         if (event == "ACCIDENT_CANCELLED") helper.showNotification("Emergency", "Alert cancelled")
+                        // Terminal push is only a hint. Confirm participant-specific unread history.
+                        if (MissedCallPolicy.shouldVerify(event, session.status, revision, session.revision)) {
+                            val history = try { login.api.getEmergencyHistoryDetail(login.auth, id) }
+                                catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { null }
+                            val row = history?.body()
+                            if (login.valid() && history?.isSuccessful == true && row != null &&
+                                MissedCallPolicy.shouldNotify(id, row.id, row.direction, row.outcome, row.unread)) {
+                                CallRuntime.notifyMissed(login, id)
+                            }
+                        }
                         return@withContext
                     }
                     if (session.status != "RINGING") helper.cancelCallNotification(id)
                     if (event == "INVITATION" && session.revision == revision) CallRuntime.invite(login, session)
+                    if (event == "RETRY_READY" && session.revision == revision && session.status == "RINGING" &&
+                        session.victimUserId.toLong() == login.uid && (session.attemptNumber ?: 0) in 2..3 &&
+                        !CallRuntime.stopped(id) && !CallRuntime.busy(id)) {
+                        helper.resumeCall(id, login.instance)
+                    }
                     if (event == "ACCIDENT" && session.victimUserId.toLong() == login.uid)
                         helper.showNotification("Emergency", "Your SOS was recorded")
                     CallRuntime.changed.value++

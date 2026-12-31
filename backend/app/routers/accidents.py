@@ -49,7 +49,10 @@ def accident_data(db, accident):
                     driver_name=assignment.driver_name, driver_phone=assignment.driver_phone,
                     eta_minutes=assignment.eta_minutes, dispatched_at=assignment.dispatched_at,
                     admitted_at=assignment.admitted_at)
-    call = db.query(EmergencyCallSession).filter_by(accident_id=accident.id).first()
+    call = db.query(EmergencyCallSession).filter(
+        EmergencyCallSession.accident_id == accident.id,
+        EmergencyCallSession.workflow_slot.in_(("emergency:1", "emergency:2", "emergency:3"))
+    ).order_by(EmergencyCallSession.id.desc()).first()
     if call and call.status in ACTIVE and accident.status != "cancelled":
         data["call_session_id"] = call.id
     data["call_status"] = call.status if call else None

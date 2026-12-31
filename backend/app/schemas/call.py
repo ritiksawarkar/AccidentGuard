@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field
 from datetime import datetime
 from typing import Optional, List
+from uuid import UUID
 
 class CallParticipantResponse(BaseModel):
     id: int
@@ -24,6 +25,9 @@ class EmergencyCallSessionResponse(BaseModel):
     winning_contact_user_id: Optional[int] = None
     invitation_started_at: Optional[datetime] = None
     revision: int = 1
+    call_kind: str = "EMERGENCY"
+    callback_target_id: Optional[int] = None
+    attempt_number: Optional[int] = None
     expires_at_ms: Optional[int] = None
     server_time_ms: Optional[int] = None
     outcome: Optional[str] = None
@@ -44,6 +48,11 @@ class CallTokenResponse(BaseModel):
 
 class CallAcceptResponse(BaseModel):
     session: EmergencyCallSessionResponse
+
+class CallCallbackRequest(BaseModel):
+    target_user_id: int = Field(gt=0)
+    request_id: UUID
+
 
 class CallActionRequest(BaseModel):
     reason: Optional[str] = Field(None, max_length=200)

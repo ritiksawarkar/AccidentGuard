@@ -1,13 +1,21 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Text
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Text, UniqueConstraint, Index
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from app.database import Base
 
 class EmergencyCallSession(Base):
     __tablename__ = "emergency_call_sessions"
+    __table_args__ = (UniqueConstraint("accident_id", "workflow_slot", name="uq_call_accident_workflow"),
+                      Index("ix_call_callback_rate", "victim_user_id", "callback_target_id", "created_at"),
+                      Index("ix_call_retry_scan", "workflow_slot", "ended_at"))
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    accident_id = Column(Integer, ForeignKey("accidents.id", ondelete="CASCADE"), nullable=False, index=True, unique=True)
+    accident_id = Column(Integer, ForeignKey("accidents.id", ondelete="CASCADE"), nullable=False, index=True)
+    workflow_slot = Column(String(80), nullable=False, default="emergency:1", server_default="emergency:1")
+    callback_target_id = Column(Integer, nullable=True)
+    callback_origin_id = Column(Integer, nullable=True)
+    retry_seen_at = Column(DateTime, nullable=True)
+    retry_stopped_at = Column(DateTime, nullable=True)
     victim_user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     livekit_room_name = Column(String(100), nullable=False, unique=True)
     status = Column(String(50), nullable=False, default="CREATED") # CREATED, INITIATING, RINGING, CONNECTED, ENDED, CANCELLED, FAILED
@@ -104,3 +112,8 @@ class CallWork(Base):
     state = Column(String(20), nullable=False, default="queued")
     lease = Column(String(32), nullable=True)
     completed_at = Column(DateTime, nullable=True)
+
+class CallHistoryRead(Base):
+    __tablename__ = "call_history_reads"
+    participant_id = Column(Integer, ForeignKey("call_participants.id", ondelete="CASCADE"), primary_key=True)
+    read_at = Column(DateTime, nullable=False, default=datetime.utcnow)

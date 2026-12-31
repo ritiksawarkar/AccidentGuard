@@ -18,7 +18,7 @@ internal fun EmergencyCallSession.invitationMillis(uid: Long): Long {
 }
 
 internal fun EmergencyCallSession.peerName(uid: Long): String {
-    val peer = if (victimUserId.toLong() == uid) winningContactUserId else victimUserId
+    val peer = if (victimUserId.toLong() == uid) (winningContactUserId ?: callbackTargetId) else victimUserId
     return participants.firstOrNull { it.userId == peer }?.fullName?.takeIf { it.isNotBlank() }
         ?: if (peer == null) "Emergency contacts" else "Name unavailable"
 }

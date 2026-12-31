@@ -31,6 +31,24 @@ def eligible(db, owner, target):
         User.id != owner).first() is not None
 
 
+def callback_allowed(db, call):
+    if call.callback_target_id is None:
+        return True
+    if not call.accident or call.accident.status == "cancelled" or not call.accident.vehicle:
+        return False
+    owner = call.accident.vehicle.user_id
+    caller, target = call.victim_user_id, call.callback_target_id
+    active = db.query(User.id).filter(User.id.in_([caller, target]), User.is_active.is_(True)).count()
+    return active == 2 and ((owner == caller and eligible(db, owner, target)) or
+                            (owner == target and eligible(db, owner, caller)))
+
+
+def call_consent(db, call, target):
+    if call.callback_target_id is not None:
+        return target == call.callback_target_id and callback_allowed(db, call)
+    return eligible(db, call.victim_user_id, target)
+
+
 def queue(db, call, event, targets, alert=False):
     """Fan out per authenticated installation. No credentials or coordinates in work rows."""
     now = datetime.utcnow()
@@ -52,7 +70,7 @@ def queue(db, call, event, targets, alert=False):
                         installation=device.installation, login=device.login, revision=call.revision,
                         notification_id=notices[device.user_id].id if alert else None,
                         dedup=f"{call.id}:{call.revision}:{event}:{device.installation}", due=now,
-                        expires=deadline(call) if event == "INVITATION" else now + timedelta(minutes=5)))
+                        expires=deadline(call) if event in ("INVITATION", "RETRY_READY") else now + timedelta(minutes=5)))
 
 
 def close(db, call, status, reason):
@@ -104,10 +122,12 @@ def expire(db, call):
 def remove_consent(db, owner, target):
     if target is None:
         return
-    rows = db.query(Call).join(Member).filter(Call.victim_user_id == owner,
-        Member.user_id == target, Call.status.in_(ACTIVE)).order_by(Call.id).populate_existing().with_for_update().all()
+    rows = db.query(Call).join(Member).filter(
+        or_((Call.victim_user_id == owner) & (Member.user_id == target),
+            (Call.callback_target_id == owner) & (Call.victim_user_id == target) & (Member.user_id == owner)),
+        Call.status.in_(ACTIVE)).order_by(Call.id).populate_existing().with_for_update().all()
     for call in rows:
-        if call.winning_contact_user_id == target:
+        if call.callback_target_id is not None or call.winning_contact_user_id == target:
             close(db, call, "ENDED", "Contact consent withdrawn")
         elif call.status == "RINGING":
             decline(db, call, target, "Consent withdrawn")
@@ -137,7 +157,7 @@ class CallOrchestrationService:
     @staticmethod
     def stage(db, accident, login):
         # The caller owns the incident lock. Never manufacture a new call for old history.
-        existing = db.query(Call).filter_by(accident_id=accident.id).with_for_update().first()
+        existing = db.query(Call).filter_by(accident_id=accident.id, workflow_slot="emergency:1").with_for_update().first()
         if existing:
             expire(db, existing)
             return existing
@@ -161,8 +181,10 @@ class CallOrchestrationService:
         db.add(call)
         db.flush()
         db.add(Member(session_id=call.id, user_id=victim, participant_role="victim", status="PENDING"))
-        db.add_all(Member(session_id=call.id, user_id=uid, participant_role="responder", status="RINGING")
-                   for uid in reachable)
+        db.add_all(Member(session_id=call.id, user_id=uid, participant_role="responder",
+                          status="RINGING" if uid in reachable else "MISSED",
+                          failure_reason=None if uid in reachable else "No registered device")
+                   for uid in recipients)
         db.flush()
         queue(db, call, "INVITATION", reachable)
         queue(db, call, "ACCIDENT", [victim, *recipients], alert=True)
@@ -194,6 +216,8 @@ class CallOrchestrationService:
         if expire(db, call) or call.status not in ACTIVE:
             db.commit()
             raise ValueError("Invitation closed")
+        if not callback_allowed(db, call):
+            raise ValueError("Consent unavailable")
         if call.winning_contact_user_id is not None:
             if call.winning_contact_user_id != user_id or call.winner_login != login:
                 raise ValueError("Another responder or device was selected")
@@ -202,7 +226,7 @@ class CallOrchestrationService:
         participants = members(db, call)
         winner = next((p for p in participants if p.user_id == user_id and p.status == "RINGING"
                        and p.participant_role == "responder"), None)
-        if not winner or call.status != "RINGING" or not eligible(db, call.victim_user_id, user_id):
+        if not winner or call.status != "RINGING" or not call_consent(db, call, user_id):
             raise ValueError("Invitation unavailable")
         call.winning_contact_user_id, call.winner_login = user_id, login
         call.status = "CONNECTING"
@@ -226,7 +250,7 @@ class CallOrchestrationService:
 
     @staticmethod
     def cancel_call_session(db, accident_id, reason="Accident cancelled"):
-        call = db.query(Call).filter_by(accident_id=accident_id).populate_existing().with_for_update().first()
-        if call:
+        calls = db.query(Call).filter_by(accident_id=accident_id).order_by(Call.id).populate_existing().with_for_update().all()
+        for call in calls:
             close(db, call, "CANCELLED", reason)
-        return call
+        return next((call for call in calls if call.workflow_slot == "emergency:1"), None)

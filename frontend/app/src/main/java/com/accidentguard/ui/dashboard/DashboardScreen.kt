@@ -41,6 +41,7 @@ fun DashboardScreen(
     onOpenDriverMode: (() -> Unit)? = null
 ) {
     val colors = LocalUserColors.current
+    val emergencyUnreadCount = rememberEmergencyUnreadCount()
     val state by viewModel.uiState.collectAsState()
     val syncViewModel: UserEmergencySyncViewModel = viewModel()
     val vehicleViewModel: VehicleViewModel = viewModel()
@@ -235,14 +236,21 @@ fun DashboardScreen(
                                 modifier = Modifier.weight(1f),
                                 onClick = { navController.navigate(Screen.MyVehicles.route) }
                             )
-                            QuickActionCard(
-                                title = "Emergency Contacts",
-                                subtitle = "",
-                                icon = Icons.Rounded.Groups,
-                                accentColor = UserElectricBlue,
-                                modifier = Modifier.weight(1f),
-                                onClick = { navController.navigate(Screen.EmergencyContacts.route) }
-                            )
+                            Box(Modifier.weight(1f)) {
+                                QuickActionCard(
+                                    title = "Emergency Contacts",
+                                    subtitle = "",
+                                    icon = Icons.Rounded.Groups,
+                                    accentColor = UserElectricBlue,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { navController.navigate(Screen.EmergencyContacts.route) }
+                                )
+                                if ((emergencyUnreadCount ?: 0) > 0) {
+                                    Badge(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
+                                        Text(if (emergencyUnreadCount!! > 99) "99+" else emergencyUnreadCount.toString())
+                                    }
+                                }
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),

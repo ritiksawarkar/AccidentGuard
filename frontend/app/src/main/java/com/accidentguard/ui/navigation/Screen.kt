@@ -11,6 +11,7 @@ sealed class Screen(val route: String) {
     object CrashAlert : Screen("crash_alert")
     object AccidentHistory : Screen("accident_history")
     object EmergencyContacts : Screen("emergency_contacts")
+    object EmergencyContactsHistory : Screen("emergency_contacts_history")
     object Settings : Screen("settings")
     object AmbulanceDuty : Screen("ambulance_duty")
     object FamilyRescue : Screen("family_rescue")

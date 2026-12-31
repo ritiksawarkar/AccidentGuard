@@ -119,7 +119,7 @@ internal object CallRuntime {
             try {
                 val sessions = login.api.getActiveCalls(login.auth).body() ?: return@launch
                 if (!login.valid()) return@launch
-                sessions.firstOrNull { it.id == saved() && it.canJoin(login.uid) && !stopped(it.id) }?.let {
+                sessions.firstOrNull { (it.id == saved() || ((it.callKind == "CALLBACK" || (it.attemptNumber ?: 0) in 2..3) && it.victimUserId.toLong() == login.uid)) && it.canJoin(login.uid) && !stopped(it.id) }?.let {
                     if (service.value == null && starting == null)
                         NotificationHelper(app).resumeCall(it.id, login.instance)
                 }
@@ -131,6 +131,16 @@ internal object CallRuntime {
     fun invite(login: CallLogin, call: EmergencyCallSession) {
         if (!login.valid() || stopped(call.id) || busy(call.id) || call.invitationMillis(login.uid) <= 0) return
         NotificationHelper(app).showCallInvitation(call.id, login.instance, call.invitationMillis(login.uid))
+    }
+
+    // Called on Main after authenticated history verification. Store only an ID, scoped to login.
+    fun notifyMissed(login: CallLogin, id: Int) {
+        if (!login.valid() || id <= 0) return
+        val key = "missed.${login.instance}.$id"
+        if (store.getBoolean(key, false)) return
+        if (NotificationHelper(app).showMissedCall(id, login.instance)) {
+            store.edit().putBoolean(key, true).apply()
+        }
     }
 
     fun terminal(id: Int, message: String) {

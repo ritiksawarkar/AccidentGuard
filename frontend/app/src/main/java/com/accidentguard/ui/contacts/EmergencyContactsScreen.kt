@@ -36,12 +36,14 @@ import com.accidentguard.viewmodel.ContactViewModel
 @Composable
 fun EmergencyContactsScreen(
     navController: NavController,
-    viewModel: ContactViewModel
+    viewModel: ContactViewModel,
+    startInHistory: Boolean = false
 ) {
     val colors = LocalUserColors.current
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
 
+    var historyTab by remember(startInHistory) { mutableStateOf(startInHistory) }
     var pairing by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
@@ -123,7 +125,7 @@ fun EmergencyContactsScreen(
         bottomBar = { UserBottomNavigation(navController = navController) },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
-            FloatingActionButton(
+            if (!historyTab) FloatingActionButton(
                 onClick = {
                     addValidationError = null
                     pairing = ""
@@ -137,10 +139,14 @@ fun EmergencyContactsScreen(
         },
         containerColor = colors.background
     ) { padding ->
-        LazyColumn(
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            TabRow(selectedTabIndex = if (historyTab) 1 else 0) {
+                Tab(selected = !historyTab, onClick = { historyTab = false }, text = { Text("Contacts") })
+                Tab(selected = historyTab, onClick = { historyTab = true }, text = { Text("Call History") })
+            }
+            if (historyTab) CallHistoryPanel { id -> navController.navigate(Screen.ActiveCall.createRoute(id)) } else LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 76.dp)
@@ -370,6 +376,7 @@ fun EmergencyContactsScreen(
                     }
                 }
             }
+        }
         }
     }
 

@@ -117,9 +117,11 @@ class MainActivity : ComponentActivity() {
         if (intent.component?.className != "com.accidentguard.PrivateCallEntry") return
         val login = com.accidentguard.data.service.CallRuntime.login() ?: return
         val id = intent.getIntExtra("session_id", -1)
-        if (id <= 0 || intent.getStringExtra("login") != login.instance ||
-            com.accidentguard.data.service.CallRuntime.stopped(id)) return
+        if (id <= 0 || intent.getStringExtra("login") != login.instance) return
+        // History is intentionally accessible for closed sessions. Media actions are not.
+        if (intent.action != "history" && com.accidentguard.data.service.CallRuntime.stopped(id)) return
         val route = when (intent.action) {
+            "history" -> Screen.EmergencyContactsHistory.route
             "incoming", "answer" -> Screen.IncomingCall.createRoute(id, intent.action == "answer")
             "active" -> Screen.ActiveCall.createRoute(id)
             else -> return

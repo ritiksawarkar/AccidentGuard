@@ -104,9 +104,25 @@ class NotificationHelper(private val context: Context) {
         runCatching { manager.notify("emergency", id, resume.build()) }
     }
 
+    fun showMissedCall(id: Int, login: String): Boolean {
+        if (id <= 0 || !manager.areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= 26 &&
+            manager.getNotificationChannel(GENERAL_CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return false
+        val notification = NotificationCompat.Builder(context, GENERAL_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_emergency)
+            .setContentTitle("Missed emergency call")
+            .setContentText("Open Call History to check the emergency alert")
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setCategory(NotificationCompat.CATEGORY_EVENT)
+            .setOnlyAlertOnce(true).setAutoCancel(true)
+            .setContentIntent(entry(id, login, "history"))
+            .build()
+        return runCatching { manager.notify("emergency_missed", id, notification); true }.getOrDefault(false)
+    }
+
     fun cancelCallNotification(sessionId: Int) = manager.cancel("emergency", sessionId)
     fun cancelAllCalls() {
-        manager.activeNotifications.filter { it.tag == "emergency" }.forEach { manager.cancel(it.tag, it.id) }
+        manager.activeNotifications.filter { it.tag == "emergency" || it.tag == "emergency_missed" }.forEach { manager.cancel(it.tag, it.id) }
     }
 
     fun showNotification(title: String, message: String, isCritical: Boolean = false) {

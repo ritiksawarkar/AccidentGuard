@@ -532,6 +532,9 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
         composable(Screen.EmergencyContacts.route) {
             EmergencyContactsScreen(navController, viewModel())
         }
+        composable(Screen.EmergencyContactsHistory.route) {
+            EmergencyContactsScreen(navController, viewModel(), startInHistory = true)
+        }
 
         composable(Screen.FamilyRescue.route) {
             FamilyRescueLookupScreen(navController)

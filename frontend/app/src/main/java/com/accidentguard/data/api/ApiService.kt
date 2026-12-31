@@ -448,6 +448,24 @@ interface ApiService {
     ): Response<ApiResponse<List<Hospital>>>
 
     // ── Emergency Call Endpoints ──
+    @GET("api/calls/history")
+    suspend fun getEmergencyHistory(@Header("Authorization") authHeader: String, @Query("before_id") beforeId: Int? = null, @Query("missed_only") missedOnly: Boolean = false): Response<List<EmergencyHistoryEntry>>
+
+    @GET("api/calls/history/{session_id}")
+    suspend fun getEmergencyHistoryDetail(@Header("Authorization") authHeader: String, @Path("session_id") sessionId: Int): Response<EmergencyHistoryEntry>
+
+    @GET("api/calls/history/{session_id}/accident")
+    suspend fun getEmergencyHistoryAccident(@Header("Authorization") authHeader: String, @Path("session_id") sessionId: Int): Response<EmergencyHistoryAccident>
+
+    @GET("api/calls/unread-count")
+    suspend fun getEmergencyUnreadCount(@Header("Authorization") authHeader: String): Response<EmergencyUnreadCount>
+
+    @PATCH("api/calls/history/{session_id}/read")
+    suspend fun markEmergencyHistoryRead(@Header("Authorization") authHeader: String, @Path("session_id") sessionId: Int): Response<EmergencyHistoryRead>
+
+    @POST("api/calls/{session_id}/callback")
+    suspend fun startHistoryCallback(@Header("Authorization") authHeader: String, @Path("session_id") sessionId: Int, @Body request: HistoryCallbackRequest): Response<EmergencyCallSession>
+
     @GET("api/calls/active")
     suspend fun getActiveCalls(@Header("Authorization") authHeader: String): Response<List<EmergencyCallSession>>
 

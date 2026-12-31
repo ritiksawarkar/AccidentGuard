@@ -7,7 +7,8 @@ from uuid import uuid4
 from sqlalchemy import or_
 from app.models import User, Notification, Accident
 from app.models.call import CallWork as Work, CallDevice as Device, CallParticipant as Member, EmergencyCallSession as Call
-from app.services.call_orchestration_service import ACTIVE, decline, eligible, lock, expire, close, deadline
+from app.services.call_orchestration_service import ACTIVE, decline, eligible, lock, expire, close, deadline, call_consent, callback_allowed
+from app.services import call_retry_service as retries
 from app.services.notification_service import NotificationService
 from app.services.livekit_service import livekit_service
 
@@ -51,8 +52,12 @@ def prepare(factory, key):
         if row.event == "INVITATION":
             member = db.query(Member).filter_by(session_id=call.id, user_id=row.user_id).first()
             if (call.status != "RINGING" or not member or member.status != "RINGING"
-                    or now >= deadline(call) or not eligible(db, call.victim_user_id, row.user_id)):
+                    or now >= deadline(call) or not call_consent(db, call, row.user_id)):
                 return None
+        if row.event == "RETRY_READY" and (call.status != "RINGING" or now >= deadline(call)
+                or row.user_id != call.victim_user_id or row.login != call.victim_login
+                or row.revision != call.revision):
+            return None
         if row.event in ("ACCEPTED", "TAKEN") and call.revision != row.revision:
             return None
         if row.event in ("ACCIDENT", "ACCIDENT_CANCELLED"):
@@ -131,6 +136,8 @@ def due_calls(factory):
         for call in rows:
             if call.status in ("CREATED", "INITIATING"):
                 close(db, call, "FAILED", "Incomplete legacy call")
+            elif not callback_allowed(db, call):
+                close(db, call, "ENDED", "Contact consent withdrawn")
             elif not expire(db, call) and call.status in ("CONNECTING", "CONNECTED"):
                 call.probe_after = now.replace(microsecond=0) + timedelta(seconds=10)
                 probes.append((call.id, call.livekit_room_name, call.probe_after))
@@ -148,7 +155,9 @@ def observe(factory, sid, lease, present):
         # Consume this observation once. The next claim assigns a new lease.
         call.probe_after = lease + timedelta(seconds=1)
         expected = {str(call.victim_user_id), str(call.winning_contact_user_id)}
-        if present - expected:
+        if not callback_allowed(db, call):
+            close(db, call, "ENDED", "Contact consent withdrawn")
+        elif present - expected:
             close(db, call, "FAILED", "Unexpected room membership")
         elif not expire(db, call):
             for p in db.query(Member).filter_by(session_id=sid):
@@ -180,12 +189,13 @@ async def probe(factory, info, semaphore):
 async def tick(factory):
     semaphore = asyncio.Semaphore(10)
     probes = await asyncio.to_thread(due_calls, factory)
+    retry_count = await asyncio.to_thread(retries.tick, factory)
     leases = await asyncio.to_thread(claim, factory)
     results = await asyncio.gather(*(deliver(factory, key, semaphore) for key in leases),
                                    *(probe(factory, info, semaphore) for info in probes), return_exceptions=True)
     if any(isinstance(r, Exception) for r in results):
         raise RuntimeError("Deferred emergency work failed")
-    return len(leases) + len(probes)
+    return len(leases) + len(probes) + retry_count
 
 
 async def run(factory):
