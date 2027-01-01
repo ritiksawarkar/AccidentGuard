@@ -61,6 +61,7 @@ class TokenManager(context: Context) {
     private fun invalidateSession() {
         prefs.edit().putString("login_instance", java.util.UUID.randomUUID().toString()).apply()
         EmergencyHistoryCache.clear(app)
+        app.getSharedPreferences("private_accident_records_v1", Context.MODE_PRIVATE).edit().clear().apply()
         com.accidentguard.data.service.CallRuntime.invalidate(app)
         LocationService.endSession(app)
         com.accidentguard.data.service.AmbulanceGpsService.stop(app)

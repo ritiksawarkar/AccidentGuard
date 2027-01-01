@@ -135,7 +135,8 @@ class CrashViewModel(application: Application) : AndroidViewModel(application) {
             }
             val fix = if (permitted) LiveSyncHub.freshPhoneFix() else null
             val operation = pending ?: PendingReport(AccidentCreateRequest(vehicle, UUID.randomUUID().toString(),
-                if (fix == null) null else "phone", fix?.first, fix?.second, null), System.currentTimeMillis())
+                if (fix == null) null else "phone", fix?.first, fix?.second, null,
+                eventType = "manual_sos"), System.currentTimeMillis())
             val stored = runCatching { withContext(Dispatchers.IO) {
                 synchronized(PendingReport::class.java) {
                     val existing = vault.getString(key,null)

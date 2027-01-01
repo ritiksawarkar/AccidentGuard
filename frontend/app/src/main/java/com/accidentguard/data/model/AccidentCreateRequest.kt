@@ -10,5 +10,6 @@ data class AccidentCreateRequest(
     @SerializedName("longitude") val longitude: Double?,
     @SerializedName("impact_g") val impactG: Float?,
     @SerializedName("date_str") val dateStr: String? = null,
-    @SerializedName("time_str") val timeStr: String? = null
+    @SerializedName("time_str") val timeStr: String? = null,
+    @SerializedName("event_type") val eventType: String? = null
 )

@@ -10,6 +10,9 @@ sealed class Screen(val route: String) {
     object LiveLocation : Screen("live_location")
     object CrashAlert : Screen("crash_alert")
     object AccidentHistory : Screen("accident_history")
+    object AccidentReport : Screen("accident_report/{accidentId}") {
+        fun createRoute(id: Long) = "accident_report/$id"
+    }
     object EmergencyContacts : Screen("emergency_contacts")
     object CallDetails : Screen("call_history_detail/{callId}") {
         fun createRoute(id: Int) = "call_history_detail/$id"

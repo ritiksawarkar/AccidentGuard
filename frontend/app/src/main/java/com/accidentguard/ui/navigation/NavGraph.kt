@@ -552,6 +552,15 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
         composable(Screen.AccidentHistory.route) {
             AccidentHistoryScreen(navController, viewModel())
         }
+        composable(Screen.AccidentReport.route, arguments = listOf(navArgument("accidentId") {
+            type = NavType.LongType
+        })) { entry ->
+            val id = entry.arguments?.getLong("accidentId") ?: -1L
+            val origin = remember(entry) {
+                navController.previousBackStackEntry?.takeIf { it.destination.route == Screen.AccidentHistory.route } ?: entry
+            }
+            com.accidentguard.ui.accidents.AccidentReportScreen(navController, id, viewModel(origin))
+        }
 
         composable(Screen.VehicleMonitoring.route) {
             VehicleMonitoringScreen(navController, viewModel())

@@ -306,6 +306,15 @@ interface ApiService {
     ): Response<ApiResponse<SensorReading>>
 
     // Accidents
+    @POST("api/accidents/history/search")
+    suspend fun searchRecords(@Header("Authorization") auth: String, @Body query: RecordQuery): Response<ApiResponse<RecordPage>>
+
+    @GET("api/accidents/{id}/report")
+    suspend fun accidentReport(@Header("Authorization") auth: String, @Path("id") id: Long): Response<ApiResponse<AccidentReport>>
+
+    @PATCH("api/accidents/{id}/cause")
+    suspend fun reportCause(@Header("Authorization") auth: String, @Path("id") id: Long,
+                            @Body cause: Map<String, String>): Response<ApiResponse<Map<String, Long>>>
     @GET("api/accidents")
     suspend fun getAccidentHistory(@Header("Authorization") authHeader: String): Response<ApiResponse<List<Accident>>>
 

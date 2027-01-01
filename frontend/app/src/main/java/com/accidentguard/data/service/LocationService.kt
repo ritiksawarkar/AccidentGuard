@@ -203,6 +203,11 @@ class LocationService : Service() {
         }
         callback = listener
         handler.postDelayed(registrationTimeout, 20_000L)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            fail(id)
+            return
+        }
         client.requestLocationUpdates(request, listener, Looper.getMainLooper())
             .addOnCompleteListener { task ->
                 if (!owns(id, listener)) {

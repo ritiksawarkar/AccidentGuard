@@ -18,7 +18,8 @@ from app.models import (
     Hospital,
     HospitalEmergencyAlert,
 )
-from app.schemas.accident import AccidentCreate, AccidentResponse
+from app.schemas.accident import AccidentCreate, AccidentResponse, HistoryQuery, CauseUpdate
+from app.services import accident_history as records
 from app.utils.response import success_response, error_response
 from app.dependencies import get_current_user
 from app.routers import routing
@@ -100,7 +101,11 @@ def record_accident(
             status_code=404,
         )
 
-    digest = hashlib.sha256(json.dumps(accident_in.model_dump(), sort_keys=True).encode()).hexdigest()
+    # Preserve the exact pre-history digest for already persisted Android retry operations.
+    fields = accident_in.model_dump()
+    if fields["event_type"] is None:
+        fields.pop("event_type")
+    digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
     login = getattr(current_user, "login_id", None)
 
     def replay():
@@ -143,6 +148,7 @@ def record_accident(
         vehicle_id=vehicle.id,
         request_id=accident_in.request_id,
         request_digest=digest,
+        event_type=accident_in.event_type,
         location_source=accident_in.location_source if accident_in.latitude is not None else None,
         date_str=date_str,
         time_str=time_str,
@@ -224,6 +230,43 @@ def list_accidents(
     )
 
 
+def private_record(data):
+    response = success_response(data)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@router.post("/history/search")
+def search_history(criteria: HistoryQuery, current_user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    return private_record(records.search(db, current_user.id, criteria))
+
+
+@router.get("/{accident_id}/report")
+def accident_report(accident_id: int, current_user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    record = records.report(db, current_user.id, accident_id)
+    if not record:
+        return error_response("NOT_FOUND", "Report unavailable", 404)
+    return private_record(record)
+
+
+@router.patch("/{accident_id}/cause")
+def report_cause(accident_id: int, update: CauseUpdate, current_user: User = Depends(get_current_user),
+                 db: Session = Depends(get_db)):
+    row = records.owned(db, current_user.id).filter(Accident.id == accident_id).with_for_update().first()
+    if not row:
+        return error_response("NOT_FOUND", "Report unavailable", 404)
+    accident = row[0]
+    if (accident.status not in ("cancelled", "patient_admitted")
+            or accident.event_type in ("test", "manual_sos")
+            or (update.cause == "false_alarm" and accident.status != "cancelled")):
+        return error_response("UNAVAILABLE", "This event cannot be edited", 409)
+    accident.reported_cause = None if update.cause == "unspecified" else update.cause
+    db.commit()
+    return private_record({"id": accident_id})
+
+
 @router.get("/{accident_id}")
 def get_accident_detail(
         accident_id: int,
@@ -292,6 +335,7 @@ def cancel_accident_alert(
         if alert.status in ("PENDING", "DISPATCHED"):
             alert.status = "CANCELLED"
     accident.status = "cancelled"
+    accident.cancelled_at = datetime.utcnow()
     call = CallOrchestrationService.cancel_call_session(db, accident_id)
     if call:
         queue(db, call, "ACCIDENT_CANCELLED", [p.user_id for p in call.participants], alert=True)
