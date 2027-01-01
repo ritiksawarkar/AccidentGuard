@@ -11,6 +11,9 @@ sealed class Screen(val route: String) {
     object CrashAlert : Screen("crash_alert")
     object AccidentHistory : Screen("accident_history")
     object EmergencyContacts : Screen("emergency_contacts")
+    object CallDetails : Screen("call_history_detail/{callId}") {
+        fun createRoute(id: Int) = "call_history_detail/$id"
+    }
     object EmergencyContactsHistory : Screen("emergency_contacts_history")
     object Settings : Screen("settings")
     object AmbulanceDuty : Screen("ambulance_duty")

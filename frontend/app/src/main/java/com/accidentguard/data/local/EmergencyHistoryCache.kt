@@ -45,11 +45,11 @@ internal object EmergencyHistoryCache {
         val decoded = String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
         val value = gson.fromJson(decoded, Snapshot::class.java)
         if (HistoryCachePolicy.usable(value.scope, scope, value.savedAt, System.currentTimeMillis()))
-            value.copy(rows = value.rows.take(HistoryCachePolicy.MAX_ROWS).map { it.copy(accidentId = null, callbackTargets = null) }) else null
+            value.copy(rows = value.rows.take(HistoryCachePolicy.MAX_ROWS).map { it.copy(accidentId = null, callbackTargets = null, participants = null, attempts = null, canCall = false) }) else null
     }.getOrNull()
     @Synchronized fun write(context: Context, scope: String, missed: Boolean, rows: List<EmergencyHistoryEntry>, savedAt: Long) {
         runCatching {
-            val snapshot = Snapshot(scope, savedAt, rows.take(HistoryCachePolicy.MAX_ROWS).map { it.copy(accidentId = null, callbackTargets = null) })
+            val snapshot = Snapshot(scope, savedAt, rows.take(HistoryCachePolicy.MAX_ROWS).map { it.copy(accidentId = null, callbackTargets = null, participants = null, attempts = null, canCall = false) })
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key(true) ?: return)
             cipher.updateAAD((scope + slot(missed)).toByteArray(Charsets.UTF_8))

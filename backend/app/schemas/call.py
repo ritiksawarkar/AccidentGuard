@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 from datetime import datetime
-from typing import Optional, List
+from typing import Optional, List, Literal
 from uuid import UUID
 
 class CallParticipantResponse(BaseModel):
@@ -52,6 +52,18 @@ class CallAcceptResponse(BaseModel):
 class CallCallbackRequest(BaseModel):
     target_user_id: int = Field(gt=0)
     request_id: UUID
+
+
+class HistorySearch(BaseModel):
+    # The search term can contain a phone number. Keep it out of access-log URLs.
+    text: str = Field(default="", max_length=100)
+    direction: Literal["ALL", "MISSED", "INCOMING", "OUTGOING"] = "ALL"
+    kind: Literal["ALL", "EMERGENCY", "CALLBACK", "RETRY"] = "ALL"
+    status: Literal["ALL", "COMPLETED", "MISSED", "UNANSWERED", "REJECTED", "CANCELLED",
+                    "ENDED_UNVERIFIED", "FAILED", "ANSWERED_ELSEWHERE"] = "ALL"
+    start_ms: int | None = Field(None, ge=0, le=253402300799000)
+    end_ms: int | None = Field(None, ge=0, le=253402300799000)
+    before_id: int | None = Field(None, gt=0, le=2147483647)
 
 
 class CallActionRequest(BaseModel):

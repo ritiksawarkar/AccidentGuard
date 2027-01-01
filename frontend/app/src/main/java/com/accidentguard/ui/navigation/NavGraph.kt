@@ -529,6 +529,14 @@ fun AccidentGuardNavGraph(navController: NavHostController) {
         }
 
 
+        composable(Screen.CallDetails.route, arguments = listOf(navArgument("callId") {
+            type = NavType.IntType
+        })) { entry ->
+            val id = entry.arguments?.getInt("callId") ?: return@composable
+            val origin = remember(entry) { navController.previousBackStackEntry ?: entry }
+            com.accidentguard.ui.contacts.CallDetailsScreen(navController, id, viewModel(origin))
+        }
+
         composable(Screen.EmergencyContacts.route) {
             EmergencyContactsScreen(navController, viewModel())
         }

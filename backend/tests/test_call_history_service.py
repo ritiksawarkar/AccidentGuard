@@ -15,6 +15,9 @@ def suite():
     from app.models import User, Vehicle, Accident, EmergencyContact
     from app.models.call import EmergencyCallSession as Call, CallParticipant as Member, CallHistoryRead
     from app.services import call_history_service as h
+    from app.services.call_history_search import search, enrich_detail
+    from app.schemas.call import HistorySearch
+    from unittest.mock import patch
     now = datetime(2026, 1, 1, 12)
 
     class Tests(unittest.TestCase):
@@ -108,6 +111,100 @@ def suite():
             self.call(1)
             self.db.add(EmergencyContact(user_id=1,contact_user_id=2,name="test",phone_number="wrong",status="ACCEPTED",paired_at=now)); self.db.commit()
             self.assertIsNone(h.accident_summary(self.db,2,1,eligible))
+        def find(self, uid, **criteria):
+            return search(self.db, uid, HistorySearch(**criteria))
+
+        def test_reference_group_and_recipient_privacy(self):
+            self.call(1, "ENDED", "DISCONNECTED", True)
+            group = self.find(1)[0]
+            self.assertTrue(group["is_group"])
+            self.assertFalse(group["can_call"])
+            self.assertEqual(group["peer_name"], "Emergency contacts")
+            receiver = self.find(2)[0]
+            self.assertFalse(receiver["is_group"])
+            self.assertEqual(receiver["peer_name"], "User 1")
+            self.assertEqual(receiver["observed_span_seconds"], 12)
+            self.assertEqual(self.find(2, text="User 3"), [])
+            self.assertEqual(self.find(4), [])
+            self.assertNotIn("phone", str(receiver))
+
+        def test_group_member_search_respects_pairing_and_owner(self):
+            self.call(1)
+            self.db.get(User, 3).phone_number = "+12025550121"
+            pair = EmergencyContact(user_id=1, contact_user_id=3, name="Paired alias",
+                                    phone_number="+12025550121", status="ACCEPTED", paired_at=now)
+            self.db.add(pair)
+            self.db.commit()
+            for text in ("alias", "555-0121"):
+                self.assertTrue(self.find(1, text=text)[0]["is_group"])
+                self.assertEqual(self.find(2, text=text), [])
+            pair.status = "REVOKED"
+            self.db.commit()
+            self.assertEqual(self.find(1, text="alias"), [])
+            self.assertEqual(self.find(1, text="555-0121"), [])
+        def test_search_before_paging_and_direction(self):
+            for i in range(1, 54):
+                self.call(i, "FAILED" if i == 1 else "EXPIRED", "REJECTED" if i == 1 else "MISSED")
+            self.assertEqual([r["id"] for r in self.find(2, text="dEcLin", direction="INCOMING")], [1])
+            self.assertEqual(self.find(1, direction="MISSED"), [])
+            self.assertEqual(self.find(2, direction="OUTGOING"), [])
+            self.assertEqual(self.find(2, text="%"), [])
+            self.assertEqual(len(self.find(1, text="not ans", status="UNANSWERED")), 50)
+            page = self.find(2, text="usEr 1", direction="MISSED")
+            self.assertEqual(len(page), 50)
+            self.assertEqual([r["id"] for r in self.find(2, before_id=page[-1]["id"], status="MISSED")], [3,2])
+            self.assertEqual(self.find(2, before_id=999), [])
+
+        def test_search_time_bounds_and_participant_status(self):
+            self.call(1)
+            ms = h.millis(now)
+            self.assertEqual(len(self.find(3, start_ms=ms, end_ms=ms+1, status="ANSWERED_ELSEWHERE")), 1)
+            self.assertEqual(self.find(3, end_ms=ms), [])
+            self.assertEqual(self.find(2, start_ms=ms+1), [])
+            self.assertEqual(len(self.find(2, kind="EMERGENCY", text="incoming")), 1)
+            self.assertEqual(self.find(2, kind="CALLBACK"), [])
+
+        def test_individual_contact_requires_own_current_pair(self):
+            self.call(1)
+            self.db.query(Member).filter_by(user_id=3).delete()
+            self.db.get(User,2).phone_number="+12025550102"
+            pair=EmergencyContact(user_id=1,contact_user_id=2,name="Trusted alias",phone_number="+12025550102",status="ACCEPTED",paired_at=now)
+            self.db.add(pair)
+            self.db.commit()
+            from app.services.call_orchestration_service import eligible
+            def detail(uid):
+                return enrich_detail(self.db,uid,h.detail(self.db,uid,1,eligible))
+            with patch("app.services.call_callback_service.enabled",return_value=False):
+                self.assertEqual(self.find(1, text="555-01")[0]["peer_name"],"Trusted alias")
+                self.assertTrue(self.find(1, text="alias")[0]["can_call"])
+                self.assertEqual(detail(1)["participants"][0]["phone"],pair.phone_number)
+                self.assertEqual(detail(1)["callback_targets"],[])
+                self.assertFalse(self.find(2)[0]["can_call"])
+                self.assertNotIn("phone",detail(2)["participants"][0])
+            with patch("app.services.call_callback_service.enabled",return_value=True):
+                self.assertTrue(self.find(2)[0]["can_call"])
+                self.assertEqual(detail(2)["callback_targets"][0]["user_id"],1)
+                pair.status="REVOKED"
+                self.db.commit()
+                self.assertEqual(detail(1)["participants"],[])
+                self.assertFalse(self.find(1)[0]["can_call"])
+                self.assertEqual(self.find(1,text="555"),[])
+
+        def test_timeline_is_scoped_and_excludes_callbacks(self):
+            self.call(1)
+            self.call(2)
+            for sid,slot in [(3,"emergency:2"),(4,"callback:fixture")]:
+                self.db.add(Call(id=sid,accident_id=1,workflow_slot=slot,callback_target_id=2 if sid==4 else None,
+                    victim_user_id=1,livekit_room_name=f"room-{sid}",status="EXPIRED",created_at=now))
+                self.db.flush()
+                for uid in (1,2):
+                    self.db.add(Member(session_id=sid,user_id=uid,participant_role="victim" if uid==1 else "responder",status="MISSED"))
+            self.db.commit()
+            self.assertEqual([r["id"] for r in self.find(2,kind="RETRY")],[3])
+            self.assertEqual([r["id"] for r in self.find(2,kind="CALLBACK")],[4])
+            for uid, sid, expected in [(1,1,[1,3]),(2,3,[1,3]),(3,1,[1]),(2,4,[])]:
+                self.assertEqual([x["id"] for x in enrich_detail(self.db,uid,h.detail(self.db,uid,sid,self.consent))["attempts"]],expected)
+
     return unittest.defaultTestLoader.loadTestsFromTestCase(Tests)
 
 if __name__ == "__main__":

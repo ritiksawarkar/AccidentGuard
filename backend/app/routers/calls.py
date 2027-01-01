@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
+from app.schemas.call import HistorySearch
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import settings
@@ -94,6 +95,14 @@ def get_emergency_history(before_id: int = 0, missed_only: bool = False, current
     return history.page(db, current_user.id, eligible, before_id, missed_only)
 
 
+@router.post("/history/search")
+def search_history(filters: HistorySearch, response: Response, current_user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    from app.services.call_history_search import search
+    response.headers["Cache-Control"] = "private, no-store"
+    return search(db, current_user.id, filters)
+
+
 @router.get("/unread-count")
 def get_emergency_unread_count(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     from app.services import call_history_service as history
@@ -101,14 +110,14 @@ def get_emergency_unread_count(current_user: User = Depends(get_current_user), d
 
 
 @router.get("/history/{session_id}")
-def get_emergency_history_detail(session_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_emergency_history_detail(session_id: int, response: Response, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     from app.services import call_history_service as history
     entry = history.detail(db, current_user.id, session_id, eligible)
     if entry is None:
         raise HTTPException(404, "History not found")
-    from app.services import call_callback_service as callback
-    entry["callback_targets"] = callback.targets(db, current_user.id, session_id) if callback.enabled() else []
-    return entry
+    from app.services.call_history_search import enrich_detail
+    response.headers["Cache-Control"] = "private, no-store"
+    return enrich_detail(db, current_user.id, entry)
 
 
 @router.post("/{session_id}/callback", response_model=EmergencyCallSessionResponse)
@@ -121,7 +130,7 @@ def callback_call(session_id: int, action: CallCallbackRequest, current_user: Us
         call = callback.start(db, uid, login, session_id, action.target_user_id, action.request_id)
     except callback.CallbackError as exc:
         db.rollback()
-        raise HTTPException(exc.status, str(exc)) from None
+        raise HTTPException(exc.status, str(exc), headers={"Retry-After": "60"} if exc.status == 429 else None) from None
     return render(db, call, uid)
 
 

@@ -1264,6 +1264,7 @@ fun UserBottomNavigation(
     val colors = LocalUserColors.current
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
+    val contacts = currentRoute == Screen.EmergencyContacts.route || currentRoute == Screen.EmergencyContactsHistory.route
 
     val items = remember {
         listOf(
@@ -1276,10 +1277,11 @@ fun UserBottomNavigation(
     }
 
     Surface(
-        color = colors.cardSurface,
-        shadowElevation = 10.dp,
-        border = BorderStroke(1.dp, colors.cardBorder)
+        color = if (contacts && !colors.isDark) Color.White else colors.cardSurface,
+        shadowElevation = if (contacts) 0.dp else 10.dp,
+        border = if (contacts) null else BorderStroke(1.dp, colors.cardBorder)
     ) {
+        if (contacts) HorizontalDivider(color = colors.cardBorder)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1312,7 +1314,11 @@ fun UserBottomNavigation(
 
                 val activeTint = UserElectricBlue
                 val tintColor by animateColorAsState(
-                    targetValue = if (isSelected) activeTint else colors.textMuted,
+                    targetValue = when {
+                        isSelected -> activeTint
+                        contacts && colors.isDark -> colors.textSecondary
+                        else -> colors.textMuted
+                    },
                     label = "navTint"
                 )
 
@@ -1322,10 +1328,12 @@ fun UserBottomNavigation(
                         .clip(RoundedCornerShape(14.dp))
                         .clickable {
                             if (currentRoute != item.route) {
+                                // Restoring Dashboard's just-saved child stack reopens Contacts.
+                                val returnHome = contacts && item.route == Screen.Dashboard.route
                                 navController.navigate(item.route) {
-                                    popUpTo(Screen.Dashboard.route) { saveState = true }
+                                    popUpTo(Screen.Dashboard.route) { saveState = !returnHome }
                                     launchSingleTop = true
-                                    restoreState = true
+                                    restoreState = !returnHome
                                 }
                             }
                         }
@@ -1353,7 +1361,7 @@ fun UserBottomNavigation(
                     Text(
                         text = item.label,
                         color = tintColor,
-                        fontSize = 10.sp,
+                        fontSize = if (contacts) 11.sp else 10.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1
                     )

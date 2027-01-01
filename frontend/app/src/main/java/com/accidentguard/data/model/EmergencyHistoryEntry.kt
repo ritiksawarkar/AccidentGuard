@@ -17,10 +17,37 @@ data class EmergencyHistoryEntry(
     @SerializedName("call_kind") val callKind: String? = null,
     @SerializedName("attempt_number") val attemptNumber: Int? = null,
     @SerializedName("workflow_root_id") val workflowRootId: Int? = null,
-    @SerializedName("callback_targets") val callbackTargets: List<HistoryCallbackTarget>? = null
+    @SerializedName("callback_targets") val callbackTargets: List<HistoryCallbackTarget>? = null,
+    @SerializedName("is_group") val isGroup: Boolean = false,
+    @SerializedName("can_call") val canCall: Boolean = false,
+    val participants: List<HistoryCallbackTarget>? = null,
+    val attempts: List<HistoryAttempt>? = null
 )
 
-data class HistoryCallbackTarget(@SerializedName("user_id") val userId: Int, val name: String)
+data class HistoryCallbackTarget(
+    @SerializedName("user_id") val userId: Int,
+    val name: String,
+    val phone: String? = null,
+    @SerializedName("contact_id") val contactId: Long? = null
+)
+
+data class HistoryAttempt(
+    val id: Int,
+    val outcome: String,
+    @SerializedName("created_at_ms") val createdAtMs: Long?,
+    @SerializedName("attempt_number") val attemptNumber: Int?
+)
+
+data class HistorySearch(
+    val text: String = "",
+    val direction: String = "ALL",
+    val kind: String = "ALL",
+    val status: String = "ALL",
+    @SerializedName("start_ms") val start: Long? = null,
+    @SerializedName("end_ms") val end: Long? = null,
+    @SerializedName("before_id") val before: Int? = null
+)
+
 data class HistoryCallbackRequest(@SerializedName("target_user_id") val targetUserId: Int, @SerializedName("request_id") val requestId: String)
 
 data class EmergencyHistoryAccident(

@@ -448,6 +448,12 @@ interface ApiService {
     ): Response<ApiResponse<List<Hospital>>>
 
     // ── Emergency Call Endpoints ──
+    @POST("api/calls/history/search")
+    suspend fun searchCallHistory(
+        @Header("Authorization") authHeader: String,
+        @Body filters: HistorySearch
+    ): Response<List<EmergencyHistoryEntry>>
+
     @GET("api/calls/history")
     suspend fun getEmergencyHistory(@Header("Authorization") authHeader: String, @Query("before_id") beforeId: Int? = null, @Query("missed_only") missedOnly: Boolean = false): Response<List<EmergencyHistoryEntry>>
 

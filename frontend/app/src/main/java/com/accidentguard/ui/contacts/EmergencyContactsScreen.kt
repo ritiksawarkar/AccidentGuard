@@ -1,15 +1,14 @@
 package com.accidentguard.ui.contacts
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -18,7 +17,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -43,7 +41,7 @@ fun EmergencyContactsScreen(
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
 
-    var historyTab by remember(startInHistory) { mutableStateOf(startInHistory) }
+    var historyTab by rememberSaveable(startInHistory) { mutableStateOf(startInHistory) }
     var pairing by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
@@ -62,8 +60,21 @@ fun EmergencyContactsScreen(
 
     var contactToDelete by remember { mutableStateOf<EmergencyContact?>(null) }
 
-    val primaryContacts = remember(state.contacts) { state.contacts.filter { it.isPrimary } }
-    val secondaryContacts = remember(state.contacts) { state.contacts.filter { !it.isPrimary } }
+    val palette = historyColors()
+    val history: CallHistoryViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    val historyScroll = rememberLazyListState()
+    val contactsScroll = rememberLazyListState()
+    var search by rememberSaveable { mutableStateOf("") }
+    val term = search.trim()
+    val contacts = remember(state.contacts, term) {
+        val digits = term.filter(Char::isDigit)
+        state.contacts.filter {
+            it.name.contains(term, true) || it.phoneNumber.contains(term) ||
+                (digits.isNotEmpty() && it.phoneNumber.filter(Char::isDigit).contains(digits)) ||
+                it.relationshipType.contains(term, true) || it.status.contains(term, true)
+        }.sortedByDescending { it.isPrimary }
+    }
+    val invitations = state.incoming.filter { it.inviter.orEmpty().contains(term, true) || it.status.contains(term, true) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(state.errorMessage) {
@@ -84,299 +95,177 @@ fun EmergencyContactsScreen(
         return digits.length in 7..15
     }
 
+    fun edit(contact: EmergencyContact) {
+        editContact = contact
+        editName = contact.name
+        editPhone = contact.phoneNumber
+        editRel = contact.relationshipType
+        editIsPrimary = contact.isPrimary
+        editValidationError = null
+        pairing = ""
+        showEditDialog = true
+    }
+
+    val entry = remember { navController.currentBackStackEntry }
+    LaunchedEffect(entry, state.contacts) {
+        val handle = entry?.savedStateHandle ?: return@LaunchedEffect
+        val id = handle.get<Long>("manage_contact") ?: return@LaunchedEffect
+        state.contacts.firstOrNull { it.id == id }?.let {
+            handle.remove<Long>("manage_contact")
+            edit(it)
+        }
+    }
+    LaunchedEffect(search) { if (search.isNotEmpty()) contactsScroll.scrollToItem(0) }
+
     Scaffold(
         topBar = {
-            UserTopBar(
-                title = "Emergency Contacts",
-                subtitle = "${state.contacts.size} trusted contacts",
-                onBackClick = {
-                    if (!navController.popBackStack()) {
-                        navController.navigate(Screen.Dashboard.route)
-                    }
+            ContactsHeader(state.contacts.size, historyTab,
+                back = {
+                    if (!navController.popBackStack()) navController.navigate(Screen.Dashboard.route)
                 },
-                actions = {
-
-                    IconButton(
-                        onClick = {
-                            navController.navigate(
-                                Screen.FamilyRescue.route
-                            )
-                        }
-                    ) {
-                        Icon(
-                            Icons.Rounded.LocalShipping,
-                            contentDescription = "Track family rescue",
-                            tint = Color.White
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            addValidationError = null
-                            pairing = ""
-                            showAddDialog = true
-                        }
-                    ) {
-                        Icon(Icons.Rounded.PersonAdd, contentDescription = "Add Contact", tint = Color.White)
-                    }
-                }
-            )
-        },
-        bottomBar = { UserBottomNavigation(navController = navController) },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        floatingActionButton = {
-            if (!historyTab) FloatingActionButton(
-                onClick = {
+                add = {
                     addValidationError = null
                     pairing = ""
-                            showAddDialog = true
+                    showAddDialog = true
                 },
-                containerColor = UserElectricBlue,
-                contentColor = Color.White
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = "Add Emergency Contact")
-            }
+                tab = { historyTab = it }
+            )
         },
-        containerColor = colors.background
+        bottomBar = { UserBottomNavigation(navController) },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = palette.background
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            TabRow(selectedTabIndex = if (historyTab) 1 else 0) {
-                Tab(selected = !historyTab, onClick = { historyTab = false }, text = { Text("Contacts") })
-                Tab(selected = historyTab, onClick = { historyTab = true }, text = { Text("Call History") })
-            }
-            if (historyTab) CallHistoryPanel { id -> navController.navigate(Screen.ActiveCall.createRoute(id)) } else LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 76.dp)
-        ) {
-            item {
-                Column {
-                    Text("To receive calls, share your code privately. The inviter enters it when adding or editing your number. Then accept their invitation.", color = colors.textSecondary)
-                    Row {
-                        TextButton(onClick = viewModel::generateCode, enabled = !state.isLoading) { Text("Get pairing code") }
-                        TextButton(onClick = viewModel::refreshAll, enabled = !state.isLoading) { Text("Refresh") }
-                    }
-                }
-            }
-            if (state.incoming.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "Invitations and consent (${state.incoming.size})",
-                        color = colors.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                items(state.incoming, key = { "inv-${it.id}" }) { invitation ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                        border = BorderStroke(1.dp, UserElectricBlue.copy(alpha = 0.35f))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = invitation.inviter ?: "Inviter name unavailable",
-                                    color = colors.textPrimary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = invitation.status,
-                                    color = colors.textSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            if (invitation.status == "ACCEPTED") {
-                                TextButton(onClick = { viewModel.revoke(invitation.id) }) { Text("Withdraw consent") }
-                            } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = { viewModel.acceptInvitation(invitation.id) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = UserSafeGreen),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Accept", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                                OutlinedButton(
-                                    onClick = { viewModel.rejectInvitation(invitation.id) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Decline", color = UserDangerRed, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (state.contacts.isEmpty() && state.incoming.isEmpty()) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 56.dp, horizontal = 20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(76.dp)
-                                .clip(CircleShape)
-                                .background(colors.iconSoftBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContactPhone,
-                                contentDescription = null,
-                                tint = UserElectricBlue,
-                                modifier = Modifier.size(36.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = "No Emergency Contacts",
-                            color = colors.textPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Add family members or friends who should receive instant alerts and GPS location if a crash occurs.",
-                            color = colors.textSecondary,
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(20.dp))
-                        Button(
-                            onClick = {
-                                addValidationError = null
-                                pairing = ""
-                            showAddDialog = true
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = UserElectricBlue)
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Add Emergency Contact", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            if (primaryContacts.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "Primary Emergency Contact",
-                        color = UserTeal,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                items(primaryContacts, key = { "pri-${it.id}" }) { contact ->
-                    EmergencyContactCard(
-                        contact = contact,
-                        onCall = {
-                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${contact.phoneNumber}")))
-                        },
-                        onEdit = {
-                            editContact = contact
-                            editName = contact.name
-                            editPhone = contact.phoneNumber
-                            editRel = contact.relationshipType
-                            editIsPrimary = contact.isPrimary
-                            editValidationError = null
-                            pairing = ""
-                            showEditDialog = true
-                        },
-                        onDelete = { contactToDelete = contact }
-                    )
-                }
-            }
-
-            if (secondaryContacts.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "All Trusted Contacts",
-                        color = colors.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                items(secondaryContacts, key = { "sec-${it.id}" }) { contact ->
-                    EmergencyContactCard(
-                        contact = contact,
-                        onCall = {
-                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${contact.phoneNumber}")))
-                        },
-                        onEdit = {
-                            editContact = contact
-                            editName = contact.name
-                            editPhone = contact.phoneNumber
-                            editRel = contact.relationshipType
-                            editIsPrimary = contact.isPrimary
-                            editValidationError = null
-                            pairing = ""
-                            showEditDialog = true
-                        },
-                        onDelete = { contactToDelete = contact }
-                    )
-                }
-            }
-
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = colors.cardElevated),
-                    border = BorderStroke(1.dp, colors.cardBorder)
+            if (historyTab) {
+                CallHistoryPanel(navController, history, historyScroll)
+            } else {
+                HistorySearchBar(search, "Search contacts", { search = it })
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = contactsScroll,
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.tealSoftBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.NotificationsActive,
-                                contentDescription = null,
-                                tint = UserTeal
-                            )
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = viewModel::generateCode, enabled = !state.isLoading,
+                                modifier = Modifier.weight(1f)) { Text("Get pairing code", color = palette.purple) }
+                            IconButton(onClick = viewModel::refreshAll, enabled = !state.isLoading) {
+                                Icon(Icons.Rounded.Refresh, "Refresh contacts", tint = palette.purple)
+                            }
+                            IconButton(onClick = { navController.navigate(Screen.FamilyRescue.route) }) {
+                                Icon(Icons.Rounded.LocalShipping, "Track family rescue", tint = palette.purple)
+                            }
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
+                    }
+                    if (state.isLoading) item { LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.purple) }
+                    if (invitations.isNotEmpty()) {
+                        item {
                             Text(
-                                text = "Automatic Emergency Broadcast",
+                                text = "Invitations and consent (${invitations.size})",
                                 color = colors.textPrimary,
-                                fontSize = 14.sp,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
-                            Text(
-                                text = "Only paired contacts who accept your invitation can receive emergency calls.",
-                                color = colors.textSecondary,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp
-                            )
                         }
+                        items(invitations, key = { "inv-${it.id}" }) { invitation ->
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+                                border = BorderStroke(1.dp, UserElectricBlue.copy(alpha = 0.35f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = invitation.inviter ?: "Inviter name unavailable",
+                                            color = colors.textPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = invitation.status,
+                                            color = colors.textSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    if (invitation.status == "ACCEPTED") {
+                                        TextButton(onClick = { viewModel.revoke(invitation.id) }) { Text("Withdraw consent") }
+                                    } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = { viewModel.acceptInvitation(invitation.id) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = UserSafeGreen),
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("Accept", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { viewModel.rejectInvitation(invitation.id) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("Decline", color = UserDangerRed, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!state.isLoading && contacts.isEmpty() && invitations.isEmpty()) {
+                        item {
+                            Text(if (term.isEmpty()) "No emergency contacts yet" else "No matching contacts",
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                                color = palette.text, fontSize = 16.sp, textAlign = TextAlign.Center)
+                        }
+                    }
+                    items(contacts, key = { it.id }) { contact ->
+                        var menu by remember { mutableStateOf(false) }
+                        Surface(shape = RoundedCornerShape(16.dp), color = palette.surface) {
+                            Row(Modifier.fillMaxWidth().clickable { edit(contact) }.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                ContactAvatar(contact.name)
+                                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                                    Text(contact.name, color = palette.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(contact.phoneNumber, color = palette.muted, fontSize = 13.sp)
+                                    val paired = contact.status == "ACCEPTED" && contact.pairedAt != null
+                                    val status = when {
+                                        paired -> "Paired"
+                                        contact.status == "PENDING" && contact.pairedAt != null -> "Pending consent"
+                                        contact.status == "REJECTED" -> "Declined"
+                                        else -> "Unpaired"
+                                    }
+                                    Text(listOfNotNull("Primary".takeIf { contact.isPrimary },
+                                        contact.relationshipType, status).joinToString(" · "),
+                                        color = if (paired) palette.success else palette.muted, fontSize = 12.sp)
+                                }
+                                if (isValidPhone(contact.phoneNumber)) PhoneButton("Dial ${contact.name}") {
+                                    openDialer(context, contact.phoneNumber)
+                                }
+                                Box {
+                                    IconButton(onClick = { menu = true }) {
+                                        Icon(Icons.Rounded.MoreVert, "Manage ${contact.name}", tint = palette.muted)
+                                    }
+                                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                        DropdownMenuItem(text = { Text("Edit or pair") }, onClick = { menu = false; edit(contact) })
+                                        DropdownMenuItem(text = { Text("Remove") }, onClick = { menu = false; contactToDelete = contact })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Text("Only paired contacts who accept your invitation can receive emergency calls. To receive calls, share your code privately. The inviter enters it when adding or editing your number. Then accept their invitation.",
+                            color = palette.muted, fontSize = 13.sp, lineHeight = 19.sp)
                     }
                 }
             }
-        }
         }
     }
 
