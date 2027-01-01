@@ -66,9 +66,22 @@ def directory(db, uid):
     peer_id = case((Call.victim_user_id != uid, Call.victim_user_id),
                    (roster.c.size == 1, roster.c.peer), else_=None)
     # Only an accepted contact saved by this viewer can supply a dialable number.
-    saved = (select(Contact.id).where(Contact.user_id == uid, Contact.contact_user_id == User.id,
-             Contact.status == "ACCEPTED", Contact.paired_at.isnot(None),
-             Contact.phone_number == User.phone_number).correlate(User).limit(1).scalar_subquery())
+    # TiDB-compatible contact lookup: aggregate before joining.
+    # Preserve viewer ownership, accepted pairing and phone matching.
+    saved = (
+        db.query(
+            Contact.contact_user_id.label("peer_uid"),
+            Contact.phone_number.label("peer_phone"),
+            func.min(Contact.id).label("saved_id"),
+        )
+        .filter(
+            Contact.user_id == uid,
+            Contact.status == "ACCEPTED",
+            Contact.paired_at.isnot(None),
+        )
+        .group_by(Contact.contact_user_id, Contact.phone_number)
+        .subquery("saved_contacts")
+    )
     consent = (select(Contact.id).where(Contact.user_id == Vehicle.user_id,
                Contact.contact_user_id == case((Vehicle.user_id == uid, User.id), else_=uid),
                Contact.status == "ACCEPTED", Contact.paired_at.isnot(None),
@@ -81,7 +94,13 @@ def directory(db, uid):
                  (User.id.is_(None), "Contact unavailable"), else_=User.full_name)
     q = (query(db, uid).join(roster, roster.c.sid == Call.id)
          .join(Accident, Accident.id == Call.accident_id).join(Vehicle, Vehicle.id == Accident.vehicle_id)
-         .outerjoin(User, User.id == peer_id).outerjoin(Contact, and_(Contact.id == saved, User.is_active.is_(True)))
+         .outerjoin(User, User.id == peer_id)
+         .outerjoin(saved, and_(
+             saved.c.peer_uid == User.id,
+             saved.c.peer_phone == User.phone_number,
+             User.is_active.is_(True),
+         ))
+         .outerjoin(Contact, Contact.id == saved.c.saved_id)
          .add_columns(group, title, eligible))
     return q, title
 
