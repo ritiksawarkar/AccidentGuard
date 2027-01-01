@@ -47,6 +47,7 @@ import com.accidentguard.ui.theme.LocalUserColors
 import java.util.Calendar
 import java.util.TimeZone
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 @Composable
@@ -281,6 +282,20 @@ internal fun AccidentHistoryScreen(nav: NavController, model: RecordViewModel) {
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         onDispose { context.unregisterReceiver(receiver) }
     }
+    DisposableEffect(model) {
+        model.setHistoryVisible(true)
+        onDispose { model.setHistoryVisible(false) }
+    }
+
+    LaunchedEffect(model, scroll) {
+        snapshotFlow {
+            scroll.layoutInfo.visibleItemsInfo
+                .mapNotNull { it.key as? Long }
+        }.collect { ids ->
+            model.prioritizeAddresses(ids)
+        }
+    }
+
     LaunchedEffect(model) { model.start() }
     LaunchedEffect(pull.isRefreshing) {
         if (pull.isRefreshing) {

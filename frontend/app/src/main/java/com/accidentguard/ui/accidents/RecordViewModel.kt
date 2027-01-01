@@ -32,6 +32,8 @@ internal class RecordViewModel(application: Application) : AndroidViewModel(appl
     private var reportJob: Job? = null
     private var lookup: Job? = null
     private var autoLookup: Job? = null
+    private var historyVisible = false
+    private var visibleRecordIds = emptyList<Long>()
     private var loaded = false
     private var pageFailed = false
     private var generation = 0
@@ -149,7 +151,10 @@ internal class RecordViewModel(application: Application) : AndroidViewModel(appl
     private fun load(append: Boolean = false, typing: Boolean = false) {
         if (!valid()) return
         listJob?.cancel()
-        autoLookup?.cancel()
+        if (!append) {
+            autoLookup?.cancel()
+            autoLookup = null
+        }
         val tag = ++generation
         val criteria = filters
         val query = text
@@ -189,7 +194,7 @@ internal class RecordViewModel(application: Application) : AndroidViewModel(appl
                     val snapshot = SavedPage(RecordPage(next.take(100), vehicles, false), System.currentTimeMillis())
                     storage { it.copy(page = snapshot) }
                 }
-                resolveVisibleAddresses(page.rows, tag)
+                resolveVisibleAddresses()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -208,45 +213,93 @@ internal class RecordViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    private fun resolveVisibleAddresses(
-        records: List<AccidentRecord>,
-        tag: Int
-    ) {
-        if (!valid() || offline) return
-        autoLookup?.cancel()
+    fun setHistoryVisible(visible: Boolean) {
+        historyVisible = visible
+        if (visible) {
+            resolveVisibleAddresses()
+        } else {
+            autoLookup?.cancel()
+            autoLookup = null
+            visibleRecordIds = emptyList()
+        }
+    }
+
+    fun prioritizeAddresses(ids: List<Long>) {
+        visibleRecordIds = ids.distinct()
+        resolveVisibleAddresses()
+    }
+
+    private fun resolveVisibleAddresses() {
+        if (!valid() || offline || !historyVisible ||
+            resolving || autoLookup?.isActive == true) return
+
         autoLookup = viewModelScope.launch {
-            val candidates = records.filter {
-                it.located && coordinatesValid(it.latitude, it.longitude)
-            }.filter {
-                places[it.id]?.canTry(System.currentTimeMillis()) != false
-            }.take(5)
+            val attempted = mutableSetOf<Long>()
 
-            for (record in candidates) {
-                if (!valid() || tag != generation) break
-                if (resolving) break
+            while (isActive && valid() && historyVisible &&
+                !offline && !resolving) {
 
-                val lat = record.latitude ?: continue
-                val lon = record.longitude ?: continue
-                val previous = places[record.id]
+                val now = System.currentTimeMillis()
+                val snapshot = rows
+                val priority = visibleRecordIds.toSet()
 
-                if (previous?.canTry(System.currentTimeMillis()) == false)
-                    continue
-
-                val found = AddressLookup.resolve(
-                    getApplication<Application>(),
-                    lat, lon, previous
-                )
-
-                if (!valid() || tag != generation) break
-
-                storage { snap ->
-                    val next = (snap.places + (record.id to found))
-                        .entries.sortedByDescending { it.value.saved }
-                        .take(250).associate { it.toPair() }
-                    snap.copy(places = next)
+                val candidates = snapshot.filter {
+                    it.located &&
+                    coordinatesValid(it.latitude, it.longitude) &&
+                    it.id !in attempted &&
+                    places[it.id]?.canTry(now) != false
+                }.sortedBy {
+                    if (it.id in priority) 0 else 1
                 }
 
-                delay(1000)
+                val record = candidates.firstOrNull() ?: break
+
+                val lat = record.latitude ?: break
+                val lon = record.longitude ?: break
+
+                val matching = snapshot.filter {
+                    it.located &&
+                    it.latitude == lat &&
+                    it.longitude == lon
+                }
+
+                attempted.addAll(matching.map { it.id })
+
+                val cached = matching.asSequence()
+                    .mapNotNull { places[it.id] }
+                    .firstOrNull {
+                        it.fresh(now) && it.label != null
+                    }
+
+                val found = cached ?: AddressLookup.resolve(
+                    getApplication<Application>(),
+                    lat,
+                    lon,
+                    places[record.id]
+                )
+
+                if (!isActive || !valid() ||
+                    !historyVisible || resolving) break
+
+                val updates = matching
+                    .filter { item ->
+                        places[item.id]?.let {
+                            it.fresh(now) && it.label != null
+                        } != true
+                    }
+                    .associate { it.id to found }
+
+                storage { snap ->
+                    snap.copy(
+                        places = (snap.places + updates)
+                            .entries
+                            .sortedByDescending { it.value.saved }
+                            .take(250)
+                            .associate { it.toPair() }
+                    )
+                }
+
+                if (cached == null) delay(1000)
             }
         }
     }
