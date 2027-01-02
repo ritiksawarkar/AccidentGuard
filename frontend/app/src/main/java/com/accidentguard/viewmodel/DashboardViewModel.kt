@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 
 data class DashboardUiState(
     val userName: String = "",
+    val deviceLinked: Boolean = false,
     val vehicleName: String = "No vehicle added",
     val vehicleNumber: String = "",
     val vehicleStatus: String = "Not connected",
@@ -41,6 +42,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private val _uiState = MutableStateFlow(DashboardUiState())
     val uiState: StateFlow<DashboardUiState> = _uiState
 
+    private var request: kotlinx.coroutines.Job? = null
+
     init {
         loadDashboardData()
     }
@@ -53,56 +56,26 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         val token = tokenManager.getAuthToken() ?: return
         val userName = tokenManager.getUserName()
 
-        viewModelScope.launch {
+        if (request?.isActive == true) return
+        request = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, userName = userName, errorMessage = null)
 
             val vehicleRes = vehicleRepo.getVehicles(token)
-            val vehicleList = vehicleRes.getOrNull() ?: emptyList()
-            val vehicle = vehicleList.firstOrNull()
-
+            if (token != tokenManager.getAuthToken()) { _uiState.value = DashboardUiState(); return@launch }
+            if (vehicleRes.isFailure) {
+                _uiState.value = _uiState.value.copy(isLoading = false, errorMessage = "Vehicle refresh failed")
+                return@launch
+            }
+            val vehicle = vehicleRes.getOrNull()?.firstOrNull()
             if (vehicle != null) {
-                val gpsRes = gpsRepo.getLatestLocation(token, vehicle.id)
-                val gps = gpsRes.getOrNull()
-
-                val sensorRes = sensorRepo.getLatestSensorReading(token, vehicle.id)
-                val sensor = sensorRes.getOrNull()
-
-                val hasSensor = sensor != null
-                val currentDist = sensor?.obstacleDistance ?: 0.0f
-                val obstacleStatusText = if (!hasSensor) {
-                    "STANDBY"
-                } else {
-                    when {
-                        currentDist < 10 -> "CRITICAL"
-                        currentDist <= 20 -> "DANGER"
-                        currentDist <= 50 -> "WARNING"
-                        else -> "SAFE"
-                    }
-                }
-
-                _uiState.value = _uiState.value.copy(
-                    userName = userName,
-                    vehicleName = vehicle.name,
-                    vehicleNumber = vehicle.vehicleNumber,
-                    vehicleStatus = if (hasSensor) "Recent telemetry" else "Unavailable",
-                    speedKmh = gps?.speed,
-                    obstacleDistanceCm = currentDist,
-                    obstacleStatus = obstacleStatusText,
-                    gpsStatus = if (gps != null) "GPS Active" else "Waiting GPS",
-                    batteryPercent = vehicle.batteryLevel,
-                    hasSensorTelemetry = hasSensor,
-                    hasGpsFix = gps != null,
-                    safetyStatusText = when {
-                        !hasSensor -> "Waiting for vehicle telemetry"
-                        currentDist < 20 -> "Warning: Close obstacle detected"
-                        else -> "Recent obstacle measurement"
-                    },
-                    isLoading = false
-                )
+                _uiState.value = DashboardUiState(userName = userName, vehicleName = vehicle.name,
+                    vehicleNumber = vehicle.vehicleNumber, deviceLinked = !vehicle.deviceId.isNullOrBlank(),
+                    batteryPercent = vehicle.batteryLevel)
             } else {
                 _uiState.value = _uiState.value.copy(
                     userName = userName,
                     vehicleName = "No vehicle added",
+                    deviceLinked = false,
                     vehicleNumber = "",
                     vehicleStatus = "Not connected",
                     speedKmh = null,

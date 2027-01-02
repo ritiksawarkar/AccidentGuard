@@ -33,431 +33,154 @@ import com.accidentguard.viewmodel.UserEmergencySyncViewModel
 import com.accidentguard.viewmodel.VehicleViewModel
 import kotlinx.coroutines.delay
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import com.accidentguard.data.sync.LiveSyncHub
+import com.accidentguard.R
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DashboardScreen(
-    navController: NavController,
-    viewModel: DashboardViewModel,
-    onOpenDriverMode: (() -> Unit)? = null
-) {
+fun DashboardScreen(navController: NavController, viewModel: DashboardViewModel, onOpenDriverMode: (() -> Unit)? = null) {
     val colors = LocalUserColors.current
-    val emergencyUnreadCount = rememberEmergencyUnreadCount()
     val state by viewModel.uiState.collectAsState()
-    val syncViewModel: UserEmergencySyncViewModel = viewModel()
-    val vehicleViewModel: VehicleViewModel = viewModel()
-    val locationViewModel: LocationViewModel = viewModel()
-    val contactViewModel: ContactViewModel = viewModel()
-
-    val syncedEmergencies by syncViewModel.syncedEmergencies.collectAsState()
-    val vehicleState by vehicleViewModel.uiState.collectAsState()
-    val locationState by locationViewModel.uiState.collectAsState()
-    val contactState by contactViewModel.uiState.collectAsState()
-
-    val activeSynced = syncedEmergencies.firstOrNull {
-        it.hospitalStatus in setOf("PENDING", "ACCEPTED", "DISPATCHED", "ON_THE_WAY", "ARRIVED_AT_SCENE")
+    val sync: UserEmergencySyncViewModel = viewModel()
+    val events by sync.syncedEmergencies.collectAsState()
+    val routeSession by LiveSyncHub.routeSession.collectAsState()
+    val contacts: ContactViewModel = viewModel()
+    val contactState by contacts.uiState.collectAsState()
+    val unread = rememberEmergencyUnreadCount()
+    val context = LocalContext.current
+    val permission = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    val active = events.firstOrNull { it.hospitalStatus in setOf("PENDING", "ACCEPTED", "DISPATCHED", "ON_THE_WAY", "ARRIVED_AT_SCENE", "PATIENT_PICKED_UP", "EN_ROUTE_TO_HOSPITAL", "ARRIVED_AT_HOSPITAL", "HANDOVER_PENDING") }
+    val recent = events.filter { it.backendAccidentId != null }.maxByOrNull { it.backendAccidentId ?: 0L }
+    val hasVehicle = state.vehicleNumber.isNotBlank()
+    val refresh = rememberPullToRefreshState()
+    LaunchedEffect(Unit) { viewModel.refresh() }
+    if (refresh.isRefreshing) LaunchedEffect(Unit) {
+        viewModel.refresh(); contacts.refreshAll(); delay(650); refresh.endRefresh()
     }
-    val unreadNotificationsCount = remember(syncedEmergencies, contactState.receivedInvitations) {
-        val activeEvents = syncedEmergencies.count { it.hospitalStatus != "CANCELLED" }
-        activeEvents + contactState.receivedInvitations.size
-    }
-
-    var showSosConfirmDialog by remember { mutableStateOf(false) }
-
-    val pullToRefreshState = rememberPullToRefreshState()
-    if (pullToRefreshState.isRefreshing) {
-        LaunchedEffect(true) {
-            viewModel.refresh()
-            vehicleViewModel.refreshOnce()
-            locationViewModel.fetchSafetyData(true)
-            contactViewModel.refreshAll()
-            delay(650)
-            pullToRefreshState.endRefresh()
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        viewModel.refresh()
-    }
-
-    val hasVehicle = state.vehicleName != "No vehicle" && state.vehicleName != "No vehicle added"
-    val hasGpsReady = locationState.isGpsEnabled && locationState.hasPermission && locationState.latitude != null && locationState.longitude != null
-
-    val (protectionLabel, protectionColor) = when {
-        activeSynced != null -> "EMERGENCY" to UserDangerRed
-        !hasVehicle -> "SETUP" to UserWarningOrange
-        state.obstacleStatus == "CRITICAL" || state.obstacleStatus == "DANGER" -> "WARNING" to UserDangerRed
-        state.obstacleStatus == "WARNING" -> "CAUTION" to UserWarningOrange
-        !state.hasSensorTelemetry -> "UNAVAILABLE" to UserWarningOrange
-        else -> "TELEMETRY RECEIVED" to UserSafeGreen
-    }
-
-    val obstacleColor = when (state.obstacleStatus) {
-        "CRITICAL" -> UserCriticalRed
-        "DANGER" -> UserDangerRed
-        "WARNING" -> UserWarningOrange
-        "SAFE" -> UserSafeGreen
-        else -> UserElectricBlue
-    }
-
-    val displayFirstName = remember(state.userName) {
-        state.userName.trim().split(" ").firstOrNull().orEmpty().ifBlank { "Driver" }
-    }
-
-    Scaffold(
-        bottomBar = { UserBottomNavigation(navController = navController) },
-        containerColor = colors.background
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .nestedScroll(pullToRefreshState.nestedScrollConnection)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-            ) {
-                // A. Premium Driver Header
-                UserDashboardHeader(
-                    driverName = displayFirstName,
-                    vehicleSummary = if (hasVehicle) {
-                        "${state.vehicleName}${if (state.vehicleNumber.isNotBlank()) " · ${state.vehicleNumber}" else ""}"
-                    } else {
-                        "No vehicle linked · Tap to manage profile"
-                    },
-                    protectionStatus = protectionLabel,
-                    protectionColor = protectionColor,
-                    unreadCount = unreadNotificationsCount,
-                    onProfileClick = { navController.navigate(Screen.UserProfile.route) },
-                    onNotificationsClick = { navController.navigate(Screen.Notifications.route) }
-                )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    onOpenDriverMode?.let { open ->
-                        Button(onClick = open, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                            Text("Ambulance Driver Workspace")
+    Scaffold(bottomBar = { UserBottomNavigation(navController, unread) }, containerColor = colors.background) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding).nestedScroll(refresh.nestedScrollConnection)) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+            val compact = maxHeight < 680.dp
+            Column(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxWidth().background(Color(0xFF6417D4)).padding(horizontal = 14.dp, vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.VerifiedUser, null, tint = Color.White)
+                        Spacer(Modifier.width(8.dp)); Text("AccidentGuard", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { navController.navigate(Screen.Notifications.route) }) { Icon(Icons.Rounded.Notifications, "Notifications", tint = Color.White) }
+                        IconButton(onClick = { navController.navigate(Screen.UserProfile.route) }) { Icon(Icons.Rounded.Person, "Profile", tint = Color.White) }
+                    }
+                    Text("Hello, ${state.userName.trim().substringBefore(' ').ifBlank { "there" }}", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("Every journey matters.", color = Color.White.copy(alpha = .85f), fontSize = 12.sp, lineHeight = 16.sp)
+                }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (routeSession.offline || state.errorMessage != null) Text("Unable to refresh all information. Check connection and retry.", color = colors.textSecondary)
+                    if (state.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    active?.let { event ->
+                        HomeCard(verticalPadding = 9.dp, surface = if (colors.isDark) colors.cardSurface else Color(0xFFFFF3F3)) {
+                            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { navController.navigate(Screen.EmergencyTimeline.createRoute(event.emergencyId)) }, verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.NotificationsActive, null, tint = UserDangerRed, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("Emergency in progress", color = UserDangerRed, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    Text(if (event.hospitalStatus == "PENDING") "Awaiting hospital response" else event.hospitalStatus.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }, color = colors.textPrimary, fontSize = 12.sp)
+                                    event.hospitalName?.let { Text(it, color = colors.textSecondary, fontSize = 11.sp) }
+                                }
+                                Icon(Icons.Rounded.ChevronRight, "View emergency", tint = UserDangerRed)
+                            }
                         }
                     }
-                    if (state.isLoading && !hasVehicle) {
-                        TelemetrySkeletonCard(heightDp = 92)
-                    } else {
-                        // B. Vehicle Monitoring Active Card (Image 1)
-                        val bannerBg = when {
-                            activeSynced != null -> colors.dangerSoftBg
-                            !hasVehicle -> colors.warningSoftBg
-                            else -> colors.safeSoftBg
+                    onOpenDriverMode?.let { open -> HomeCard {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = open), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.LocalShipping, null, tint = UserElectricBlue, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Ambulance workspace", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
+                            Icon(Icons.Rounded.ChevronRight, "Open driver workspace", tint = UserElectricBlue)
                         }
-                        val bannerTint = when {
-                            activeSynced != null -> UserDangerRed
-                            !hasVehicle -> UserWarningOrange
-                            else -> UserSafeGreen
+                    } }
+                    HomeCard {
+                        Row(Modifier.fillMaxWidth().clickable { navController.navigate(if (hasVehicle || state.errorMessage != null) Screen.MyVehicles.route else Screen.AddVehicle.route) }, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("YOUR VEHICLE", fontSize = 10.sp, color = colors.textSecondary)
+                                Text(if (hasVehicle) state.vehicleName else if (state.isLoading || state.errorMessage != null) "Vehicle information unavailable" else "Add a vehicle", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary, maxLines = 1)
+                                if (hasVehicle) Text(state.vehicleNumber, fontSize = 12.sp, color = colors.textSecondary)
+                            }
+                            Icon(Icons.Rounded.ChevronRight, "Manage vehicles", tint = UserElectricBlue)
                         }
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (activeSynced != null) {
-                                        navController.navigate(Screen.EmergencyTimeline.createRoute(activeSynced.emergencyId))
-                                    } else if (hasVehicle) {
-                                        navController.navigate(Screen.VehicleMonitoring.route)
-                                    } else {
-                                        navController.navigate(Screen.AddVehicle.route)
-                                    }
-                                },
-                            shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(containerColor = bannerBg),
-                            border = BorderStroke(1.dp, bannerTint.copy(alpha = 0.25f))
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(androidx.compose.foundation.shape.CircleShape)
-                                        .background(bannerTint),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (activeSynced != null) Icons.Rounded.Warning else Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
-                                    )
+                        if (hasVehicle) {
+                            val name = state.vehicleName.lowercase(java.util.Locale.ROOT)
+                            val asset = when {
+                                listOf("scooter", "activa", "jupiter", "access", "ntorq").any { name.contains(it) } -> R.drawable.ag_real_scooter
+                                listOf("bike", "motorcycle", "splendor", "pulsar", "apache", "unicorn").any { name.contains(it) } -> R.drawable.ag_real_bike
+                                listOf("car", "sedan", "swift", "dzire", "amaze", "wagon", "nexon", "brezza").any { name.contains(it) } -> R.drawable.ag_real_car
+                                else -> null
+                            }
+                            if (asset != null) Image(painterResource(asset), "Representative vehicle", Modifier.fillMaxWidth().height(if (compact || active != null) 108.dp else 132.dp))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.LocationOn, null, tint = UserSafeGreen, modifier = Modifier.size(18.dp))
+                                Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                                    Text("Location source", fontSize = 10.sp, color = colors.textSecondary)
+                                    Text(if (permission) "Phone GPS" else "Permission needed", fontSize = 12.sp, color = colors.textPrimary)
                                 }
-                                Spacer(modifier = Modifier.width(14.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = when {
-                                            activeSynced != null -> "Emergency In Progress"
-                                            !hasVehicle -> "Add Vehicle to Monitor"
-                                            !state.hasSensorTelemetry -> "Telemetry unavailable"
-                                            else -> "Vehicle telemetry recorded"
-                                        },
-                                        color = colors.textPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = when {
-                                            activeSynced != null -> "Tap to view live hospital & ambulance tracking."
-                                            !hasVehicle -> "Link your vehicle to enable crash detection."
-                                            else -> "Your device is ready to detect accidents."
-                                        },
-                                        color = colors.textSecondary,
-                                        fontSize = 12.sp
-                                    )
+                                Icon(Icons.Rounded.Memory, null, tint = Color(0xFFB77912), modifier = Modifier.size(18.dp))
+                                Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                                    Text("Crash device", fontSize = 10.sp, color = colors.textSecondary)
+                                    Text(if (state.deviceLinked) "Unverified" else "Not paired", fontSize = 12.sp, color = Color(0xFFB77912))
                                 }
                             }
                         }
                     }
-
-                    // C. 2x2 Quick Action Grid (Image 1)
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            QuickActionCard(
-                                title = "My Vehicles",
-                                subtitle = "",
-                                icon = Icons.Rounded.DirectionsCar,
-                                accentColor = UserElectricBlue,
-                                modifier = Modifier.weight(1f),
-                                onClick = { navController.navigate(Screen.MyVehicles.route) }
-                            )
-                            Box(Modifier.weight(1f)) {
-                                QuickActionCard(
-                                    title = "Emergency Contacts",
-                                    subtitle = "",
-                                    icon = Icons.Rounded.Groups,
-                                    accentColor = UserElectricBlue,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    onClick = { navController.navigate(Screen.EmergencyContacts.route) }
-                                )
-                                if ((emergencyUnreadCount ?: 0) > 0) {
-                                    Badge(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
-                                        Text(if (emergencyUnreadCount!! > 99) "99+" else emergencyUnreadCount.toString())
-                                    }
-                                }
+                    HomeCard {
+                        Text("Safety Status", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
+                        val paired = contactState.contacts.count { it.status == "ACCEPTED" && it.pairedAt != null }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable { navController.navigate(Screen.EmergencyContacts.route) }, verticalArrangement = Arrangement.Center) {
+                                Text("Emergency contacts", fontSize = 11.sp, lineHeight = 14.sp, color = colors.textSecondary)
+                                Text(if (contactState.isLoading || contactState.errorMessage != null) "Check status" else "$paired paired", fontSize = 13.sp, lineHeight = 17.sp, color = if (paired > 0) UserSafeGreen else colors.textPrimary)
                             }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            QuickActionCard(
-                                title = "Live Location",
-                                subtitle = "",
-                                icon = Icons.Rounded.LocationOn,
-                                accentColor = UserElectricBlue,
-                                modifier = Modifier.weight(1f),
-                                onClick = { navController.navigate(Screen.LiveLocation.route) }
-                            )
-                            QuickActionCard(
-                                title = "History",
-                                subtitle = "",
-                                icon = Icons.Rounded.History,
-                                accentColor = UserElectricBlue,
-                                modifier = Modifier.weight(1f),
-                                onClick = { navController.navigate(Screen.AccidentHistory.route) }
-                            )
-                        }
-                    }
-
-                    // D. Red Emergency / SOS CTA (Image 1)
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (activeSynced != null) {
-                                    navController.navigate(Screen.EmergencyTimeline.createRoute(activeSynced.emergencyId))
-                                } else {
-                                    showSosConfirmDialog = true
-                                }
-                            },
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = UserDangerRed),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.NotificationsActive,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = if (activeSynced != null) "View Active Emergency" else "Emergency / SOS",
-                                    color = Color.White,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = if (activeSynced != null) "Tap to track ambulance & hospital" else "Need immediate help?",
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    fontSize = 12.sp
-                                )
+                            Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable { navController.navigate(Screen.LiveLocation.route) }, verticalArrangement = Arrangement.Center) {
+                                Text("Location access", fontSize = 11.sp, lineHeight = 14.sp, color = colors.textSecondary)
+                                Text(if (permission) "Allowed" else "Required", fontSize = 13.sp, lineHeight = 17.sp, color = if (permission) UserSafeGreen else colors.textPrimary)
                             }
                         }
                     }
-
-                    // E. Current Vehicle Card (Image 1)
-                    Text(
-                        text = "Current Vehicle",
-                        color = colors.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (hasVehicle) {
-                                    navController.navigate(Screen.VehicleMonitoring.route)
-                                } else {
-                                    navController.navigate(Screen.AddVehicle.route)
-                                }
-                            },
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                        border = BorderStroke(1.dp, colors.cardBorder),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.iconSoftBg),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DirectionsCar,
-                                    contentDescription = null,
-                                    tint = UserElectricBlue,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (hasVehicle) state.vehicleName else "No Vehicle Added",
-                                    color = colors.textPrimary,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (hasVehicle && state.vehicleNumber.isNotBlank()) {
-                                    Text(
-                                        text = state.vehicleNumber,
-                                        color = colors.textSecondary,
-                                        fontSize = 13.sp
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = if (hasVehicle) colors.safeSoftBg else colors.warningSoftBg
-                                ) {
-                                    Text(
-                                        text = if (hasVehicle) "Registered" else "Tap to Add",
-                                        color = if (hasVehicle) UserSafeGreen else UserWarningOrange,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
+                    Text("Quick Access", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = colors.textPrimary)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(Triple("Vehicles", Icons.Rounded.DirectionsCar, Screen.MyVehicles.route), Triple("Live Location", Icons.Rounded.LocationOn, Screen.LiveLocation.route), Triple("Recent Calls", Icons.Rounded.Call, Screen.EmergencyContactsHistory.route)).forEach { (label, icon, route) ->
+                            Card(Modifier.weight(1f).clickable { navController.navigate(route) }, shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = colors.cardSurface)) {
+                                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(icon, null, tint = UserElectricBlue, modifier = Modifier.size(23.dp)); Spacer(Modifier.height(3.dp)); Text(label, fontSize = 12.sp, textAlign = TextAlign.Center, color = colors.textPrimary)
                                 }
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = colors.textMuted
-                            )
+                        }
+                    }
+                    if (recent != null) HomeCard {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { navController.navigate(Screen.AccidentHistory.route) }, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Recent Activity", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = colors.textPrimary)
+                                Text(recent.dateTime, fontSize = 11.sp, color = colors.textSecondary, maxLines = 1)
+                            }
+                            Text(recent.hospitalStatus.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }, fontSize = 11.sp, color = colors.textSecondary)
+                            Icon(Icons.Rounded.ChevronRight, "View history", tint = UserElectricBlue)
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
                 }
             }
-
-            PullToRefreshContainer(
-                state = pullToRefreshState,
-                modifier = Modifier.align(Alignment.TopCenter),
-                containerColor = colors.cardSurface,
-                contentColor = UserElectricBlue
-            )
+            }
+            PullToRefreshContainer(state = refresh, modifier = Modifier.align(Alignment.TopCenter), containerColor = colors.cardSurface, contentColor = UserElectricBlue)
         }
     }
+}
 
-    if (showSosConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showSosConfirmDialog = false },
-            containerColor = colors.cardSurface,
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        tint = UserDangerRed
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Trigger Emergency SOS?",
-                        color = colors.textPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            },
-            text = {
-                Text(
-                    text = if (hasGpsReady) {
-                        "Choose a registered vehicle next. Tap Send Emergency SOS to submit immediately with recent phone GPS if available."
-                    } else {
-                        "GPS appears disabled or without permission. You can still start the alert screen, or enable GPS first for exact coordinates."
-                    },
-                    color = colors.textSecondary
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showSosConfirmDialog = false
-                        navController.navigate(Screen.CrashAlert.route)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = UserDangerRed)
-                ) {
-                    Text("Proceed to SOS", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSosConfirmDialog = false }) {
-                    Text("Cancel", color = colors.textSecondary)
-                }
-            }
-        )
+@Composable
+private fun HomeCard(verticalPadding: androidx.compose.ui.unit.Dp = 6.dp, surface: Color? = null, content: @Composable ColumnScope.() -> Unit) {
+    val colors = LocalUserColors.current
+    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = surface ?: colors.cardSurface), border = BorderStroke(1.dp, colors.cardBorder)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = verticalPadding), verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
     }
 }

@@ -1259,9 +1259,11 @@ private data class UserNavDestination(
 
 @Composable
 fun UserBottomNavigation(
-    navController: NavController
+    navController: NavController,
+    unreadCount: Int? = null
 ) {
     val colors = LocalUserColors.current
+    val count = if (unreadCount != null) unreadCount else com.accidentguard.ui.dashboard.rememberEmergencyUnreadCount()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     val contacts = currentRoute == Screen.EmergencyContacts.route || currentRoute == Screen.EmergencyContactsHistory.route
@@ -1269,31 +1271,25 @@ fun UserBottomNavigation(
     val items = remember {
         listOf(
             UserNavDestination(Screen.Dashboard.route, "Home", Icons.Rounded.Home),
-            UserNavDestination(Screen.EmergencyOverview.route, "Accident", Icons.Rounded.NotificationsActive, isEmergency = false),
-            UserNavDestination(Screen.MyVehicles.route, "Vehicles", Icons.Rounded.DirectionsCar),
+            UserNavDestination(Screen.EmergencyContacts.route, "Contacts", Icons.Rounded.Groups),
+            UserNavDestination(Screen.EmergencyOverview.route, "Emergency", Icons.Rounded.NotificationsActive, isEmergency = true),
             UserNavDestination(Screen.AccidentHistory.route, "History", Icons.Rounded.History),
             UserNavDestination(Screen.UserProfile.route, "Profile", Icons.Rounded.Person)
         )
     }
 
-    Surface(
-        color = if (contacts && !colors.isDark) Color.White else colors.cardSurface,
-        shadowElevation = if (contacts) 0.dp else 10.dp,
-        border = if (contacts) null else BorderStroke(1.dp, colors.cardBorder)
-    ) {
-        if (contacts) HorizontalDivider(color = colors.cardBorder)
+    Surface(color = colors.cardSurface) {
+        Column {
+        HorizontalDivider(color = colors.cardBorder)
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .height(66.dp)
-                .padding(horizontal = 6.dp),
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().heightIn(min = 68.dp).padding(horizontal = 2.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEach { item ->
                 val isSelected = when {
                     currentRoute == item.route -> true
+                    item.route == Screen.EmergencyContacts.route && contacts -> true
                     item.route == Screen.EmergencyOverview.route && currentRoute in setOf(
                         Screen.CrashAlert.route,
                         Screen.EmergencyTimeline.route,
@@ -1315,9 +1311,9 @@ fun UserBottomNavigation(
                 val activeTint = UserElectricBlue
                 val tintColor by animateColorAsState(
                     targetValue = when {
+                        item.isEmergency -> UserDangerRed
                         isSelected -> activeTint
-                        contacts && colors.isDark -> colors.textSecondary
-                        else -> colors.textMuted
+                        else -> colors.textSecondary
                     },
                     label = "navTint"
                 )
@@ -1337,36 +1333,26 @@ fun UserBottomNavigation(
                                 }
                             }
                         }
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (isSelected) activeTint.copy(alpha = 0.14f) else Color.Transparent
-                            )
-                            .padding(horizontal = 14.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = item.label,
-                            tint = tintColor,
-                            modifier = Modifier.size(21.dp)
-                        )
+                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(44.dp).background(if (item.isEmergency) UserDangerRed else Color.Transparent, CircleShape), contentAlignment = Alignment.Center) {
+                            Icon(item.icon, null, tint = if (item.isEmergency) Color.White else tintColor, modifier = Modifier.size(24.dp))
+                        }
+                        if (item.route == Screen.EmergencyContacts.route && (count ?: 0) > 0) {
+                            Box(Modifier.align(Alignment.TopEnd).background(colors.cardSurface, CircleShape).padding(1.dp).background(UserDangerRed, RoundedCornerShape(12.dp)).sizeIn(minWidth = 18.dp, minHeight = 18.dp).padding(horizontal = 3.dp), contentAlignment = Alignment.Center) {
+                                Text(if ((count ?: 0) > 99) "99+" else count.toString(), color = Color.White, fontSize = 9.sp, lineHeight = 11.sp, maxLines = 1)
+                            }
+                        }
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = item.label,
-                        color = tintColor,
-                        fontSize = if (contacts) 11.sp else 10.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1
-                    )
+                    Text(item.label, color = tintColor, fontSize = 11.sp, lineHeight = 14.sp, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
+                    Spacer(Modifier.height(2.dp))
+                    Box(Modifier.width(18.dp).height(3.dp).background(if (isSelected) tintColor else Color.Transparent, CircleShape))
                 }
             }
+        }
         }
     }
 }

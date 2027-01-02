@@ -1,5 +1,8 @@
 package com.accidentguard.ui.driver
 
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import com.accidentguard.R
 import android.Manifest
 import android.content.Intent
 import android.os.Build
@@ -569,7 +572,7 @@ fun AmbulanceDutyScreen(
 
             UserTopBar(
 
-                title = "Driver Dashboard",
+                title = "AccidentGuard",
 
                 subtitle = "Hospital driver services",
 
@@ -587,10 +590,10 @@ fun AmbulanceDutyScreen(
                 .fillMaxSize()
                 .padding(padding),
 
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(12.dp),
 
             verticalArrangement =
-                Arrangement.spacedBy(14.dp)
+                Arrangement.spacedBy(8.dp)
         ) {
 
             if (onPersonalMode != null) {
@@ -616,7 +619,7 @@ fun AmbulanceDutyScreen(
                     Column(Modifier.weight(1f)) {
 
                         Text(
-                            "Driver workspace",
+                            "Ambulance workspace",
 
                             style = MaterialTheme.typography
                                 .headlineSmall,
@@ -625,7 +628,7 @@ fun AmbulanceDutyScreen(
                         )
 
                         Text(
-                            "Manage ambulance authorization and duty.",
+                            "Hospital-authorized driver services",
 
                             style = MaterialTheme.typography
                                 .bodySmall
@@ -800,22 +803,12 @@ fun AmbulanceDutyScreen(
 
                     Column(
 
-                        modifier = Modifier.padding(18.dp),
+                        modifier = Modifier.padding(12.dp),
 
                         verticalArrangement =
-                            Arrangement.spacedBy(12.dp)
+                            Arrangement.spacedBy(8.dp)
                     ) {
 
-                        Icon(
-
-                            Icons.Rounded.LocalShipping,
-
-                            contentDescription = null,
-
-                            modifier = Modifier.size(44.dp),
-
-                            tint = UserElectricBlue
-                        )
 
                         Text(
                             "Ambulance Duty Mode",
@@ -839,8 +832,14 @@ fun AmbulanceDutyScreen(
                                 !assigned ->
                                     "Waiting for ambulance assignment"
 
+                                rescue != null || transfer != null ->
+                                    "Active assignment"
+
+                                onDuty && duty?.flagValue("dispatch_ready") == true ->
+                                    "Available for dispatch"
+
                                 onDuty ->
-                                    "On duty"
+                                    "On duty - not dispatch ready"
 
                                 else ->
                                     readable(dutyStatus)
@@ -855,6 +854,8 @@ fun AmbulanceDutyScreen(
                         )
 
                         if (loaded && authorized) {
+                            duty?.objectValue("membership")?.let { Text(hospitalLabel(it), style = MaterialTheme.typography.bodySmall) }
+                            Image(painterResource(R.drawable.ag_real_ambulance), "Representative ambulance", Modifier.fillMaxWidth().height(120.dp))
 
                             Text(
 
@@ -937,7 +938,7 @@ fun AmbulanceDutyScreen(
                                     }
                                 ) {
 
-                                    Text("Stop Duty")
+                                    Text("End Duty")
                                 }
                             }
 
@@ -1082,7 +1083,7 @@ fun AmbulanceDutyScreen(
                                         )
                                     }
                                 ) {
-                                    Text("Open Active Rescue")
+                                    Text("Open Active Trip")
                                 }
                             }
 
